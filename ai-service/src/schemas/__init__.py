@@ -8,6 +8,19 @@ from .document import (
     QueryResponse,
 )
 
+from .analytics import (
+    DescriptiveStatsSchema,
+    DistributionItemSchema,
+    WeatherConditionStatsSchema,
+    AnovaResultSchema,
+    MannWhitneyResultSchema,
+    RelativeRiskRequest,
+    RelativeRiskResponse,
+    FailureRateRequest,
+    FailureRateResponse,
+    OutageStatisticsResponse,
+)
+
 __all__ = [
     "ManufacturerEnum",
     "DocumentMetadata",
@@ -16,4 +29,14 @@ __all__ = [
     "Citation",
     "QueryRequest",
     "QueryResponse",
+    "DescriptiveStatsSchema",
+    "DistributionItemSchema",
+    "WeatherConditionStatsSchema",
+    "AnovaResultSchema",
+    "MannWhitneyResultSchema",
+    "RelativeRiskRequest",
+    "RelativeRiskResponse",
+    "FailureRateRequest",
+    "FailureRateResponse",
+    "OutageStatisticsResponse",
 ]
