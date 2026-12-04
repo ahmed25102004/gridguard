@@ -11,10 +11,13 @@ services:
       EMQX_ALLOW_ANONYMOUS: "false"
     volumes:
       - ./emqx/emqx.conf:/opt/emqx/etc/emqx.conf:ro
+      - ./emqx/mtls_listener.conf:/opt/emqx/etc/mtls_listener.conf:ro
       - ./emqx/acl.conf:/opt/emqx/etc/acl.conf:ro
       - ./emqx/certs:/opt/emqx/etc/certs:ro
       - ./emqx/auth_bootstrap.csv:/opt/emqx/etc/auth_bootstrap.csv:ro
       - emqx_secure_data:/opt/emqx/data
+    depends_on:
+      - crl-server
     networks:
       - iot_secure_net
     healthcheck:
@@ -23,6 +26,22 @@ services:
       timeout: 5s
       retries: 5
       start_period: 15s
+
+  crl-server:
+    image: ${CRL_SERVER_IMAGE:-python:3.12-slim}
+    container_name: ${CRL_SERVER_CONTAINER_NAME:-gridguard-crl-server}
+    restart: unless-stopped
+    working_dir: /certs
+    command: ["python3", "-m", "http.server", "8888", "--bind", "0.0.0.0", "--directory", "/certs"]
+    volumes:
+      - ./emqx/certs:/certs:ro
+    networks:
+      - iot_secure_net
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8888/ca.crl', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
 
 networks:
   iot_secure_net:
