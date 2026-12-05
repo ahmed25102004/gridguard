@@ -1,6 +1,7 @@
 from ..database import Base
 from .asset import Asset, AssetStatus, AssetType
 from .location import Location
+from .qa_log import QALog
 from .role import Permission, Role, role_permissions
 from .substation import Feeder, Substation
 from .token_blacklist import TokenBlacklist
@@ -23,4 +24,5 @@ __all__ = [
     "WorkOrder",
     "WorkOrderPriority",
     "WorkOrderStatus",
+    "QALog",
 ]

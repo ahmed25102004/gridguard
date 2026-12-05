@@ -3,61 +3,62 @@
 @tailwind utilities;
 
 :root {
-  --background: #080d1a;
-  --foreground: #f1f5f9;
+  --background: #F4F7FC;
+  --foreground: #0D1B2A;
+  --surface: #FFFFFF;
+  --surface-variant: #EEF3FA;
+  --outline: #D0DCE8;
+  --electric-blue: #1565C0;
+  --electric-blue-dark: #0D47A1;
+  --electric-blue-deep: #093170;
+  --electric-blue-light: #1E88E5;
+  --electric-blue-container: #E3F2FD;
+  --slate-blue: #546E7A;
 }
 
 body {
-  background-color: #080d1a;
-  color: #f1f5f9;
+  background-color: #F4F7FC;
+  color: #0D1B2A;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   overflow-x: hidden;
 }
 
-/* Custom dark scrollbar */
+/* Custom SmartGrid Scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0b1120;
+  background: #EEF3FA;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #1e293b;
+  background: #B8C7D9;
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: #78909C;
 }
 
-/* Glassmorphism utility */
+/* SmartGrid Elevated Panel */
 .glass-panel {
-  background: rgba(15, 23, 42, 0.75);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: #FFFFFF;
+  border: 1px solid #D0DCE8;
+  box-shadow: 0 2px 10px -2px rgba(13, 27, 42, 0.06);
 }
 
-.glass-panel-hover:hover {
-  border-color: rgba(56, 189, 248, 0.3);
-  box-shadow: 0 0 25px -5px rgba(14, 165, 233, 0.15);
-}
-
-/* Subtle glow animations */
+/* Subtle animated pulses for live substation metrics */
 @keyframes pulse-subtle {
   0%, 100% {
     opacity: 1;
-    transform: scale(1);
   }
   50% {
-    opacity: 0.85;
-    transform: scale(1.02);
+    opacity: 0.7;
   }
 }
 
 .animate-pulse-subtle {
-  animation: pulse-subtle 3s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  animation: pulse-subtle 2.5s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }

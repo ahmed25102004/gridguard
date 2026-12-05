@@ -11,7 +11,10 @@ from fastapi.staticfiles import StaticFiles
 from .config import settings
 from .embeddings.embedder import chunk_text_by_page, get_embedder
 from .extraction import extract_page_content_and_media
-from .prompts.qa_prompt import generate_grounded_answer
+from .prompts.qa_prompt import (
+    generate_grounded_answer,
+    resolve_search_query_and_language,
+)
 from .schemas.document import (
     IngestResponse,
     QueryRequest,
@@ -243,8 +246,14 @@ def query_knowledge_base(request: QueryRequest):
     if request.asset_type:
         filter_dict["asset_type"] = request.asset_type
 
-    citations = vstore.similarity_search(
+    search_query, output_language = resolve_search_query_and_language(
         query=request.query,
+        previous_query=request.previous_query,
+        language=request.language,
+    )
+
+    citations = vstore.similarity_search(
+        query=search_query,
         top_k=request.top_k,
         filter_dict=filter_dict if filter_dict else None,
     )
@@ -253,6 +262,8 @@ def query_knowledge_base(request: QueryRequest):
         query=request.query,
         citations=citations,
         similarity_threshold=settings.SIMILARITY_THRESHOLD,
+        search_query=search_query,
+        output_language=output_language,
     )
 
 

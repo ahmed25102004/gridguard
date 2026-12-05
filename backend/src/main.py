@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .database import Base, engine
+from .routes.ai_assistant import router as ai_assistant_router
 from .routes.assets import router as assets_router
 from .routes.auth import router as auth_router
 from .routes.work_orders import router as work_orders_router
@@ -72,6 +73,9 @@ app.include_router(assets_router)
 
 # Mount work orders & dispatch route handlers
 app.include_router(work_orders_router)
+
+# Mount AI Maintenance Assistant RAG proxy endpoints
+app.include_router(ai_assistant_router)
 
 
 @app.get("/", tags=["System"])

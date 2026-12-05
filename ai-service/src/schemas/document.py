@@ -86,6 +86,8 @@ class QueryRequest(BaseModel):
     Incoming payload schema for querying technical manuals via RAG.
     """
     query: str = Field(..., min_length=3, description="Technical question or troubleshooting query")
+    previous_query: Optional[str] = Field(default=None, description="Optional prior technical query for conversational follow-ups (e.g. Arabic explanation requests)")
+    language: Optional[str] = Field(default=None, description="Optional response language hint ('en', 'ar', or 'auto')")
     manual_id: Optional[str] = Field(default=None, description="Optional filter to restrict search to a specific manual")
     manufacturer: Optional[str] = Field(default=None, description="Optional filter by manufacturer (e.g. ABB, Siemens)")
     asset_type: Optional[str] = Field(default=None, description="Optional filter by asset type")

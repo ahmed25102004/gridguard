@@ -2,7 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect } from "react";
 
-export type NavTab = "inventory" | "gis" | "scada" | "rag" | "manuals" | "audit";
+export type NavTab = "inventory" | "gis" | "scada" | "manuals" | "audit";
 
 interface DashboardContextType {
   sidebarOpen: boolean;
@@ -14,36 +14,87 @@ interface DashboardContextType {
   setActiveTab: (tab: NavTab) => void;
   searchQuery: string;
   setSearchQuery: (q: string) => void;
+  assistantOpen: boolean;
+  setAssistantOpen: (open: boolean) => void;
+  toggleAssistant: () => void;
+  assistantAssetId: number | undefined;
+  setAssistantAssetId: (id: number | undefined) => void;
+  assistantContextLabel: string | null;
+  assistantContextQuery: string | null;
+  setAssistantContext: (label: string | null, contextQuery: string | null) => void;
+  pendingAssistantQuery: string | null;
+  setPendingAssistantQuery: (q: string | null) => void;
+  openAssistantWithContext: (opts: {
+    label: string;
+    contextQuery: string;
+    autoAskQuery?: string;
+    assetId?: number;
+  }) => void;
+  clearAssistantContext: () => void;
 }
 
 const DashboardContext = createContext<DashboardContextType | undefined>(undefined);
 
 export function DashboardProvider({ children }: { children: React.ReactNode }) {
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [theme, setTheme] = useState<"dark" | "light">("light");
   const [activeTab, setActiveTab] = useState<NavTab>("inventory");
   const [searchQuery, setSearchQuery] = useState("");
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantAssetId, setAssistantAssetId] = useState<number | undefined>(
+    undefined
+  );
+  const [assistantContextLabel, setAssistantContextLabel] = useState<string | null>(null);
+  const [assistantContextQuery, setAssistantContextQuery] = useState<string | null>(null);
+  const [pendingAssistantQuery, setPendingAssistantQuery] = useState<string | null>(null);
 
-  // Sync theme with document element and local storage
+  const openAssistantWithContext = ({
+    label,
+    contextQuery,
+    autoAskQuery,
+    assetId,
+  }: {
+    label: string;
+    contextQuery: string;
+    autoAskQuery?: string;
+    assetId?: number;
+  }) => {
+    setAssistantContextLabel(label);
+    setAssistantContextQuery(contextQuery);
+    if (assetId !== undefined) setAssistantAssetId(assetId);
+    if (autoAskQuery) setPendingAssistantQuery(autoAskQuery);
+    setAssistantOpen(true);
+  };
+
+  const clearAssistantContext = () => {
+    setAssistantContextLabel(null);
+    setAssistantContextQuery(null);
+  };
+
+  const setAssistantContext = (
+    label: string | null,
+    contextQuery: string | null
+  ) => {
+    setAssistantContextLabel(label);
+    setAssistantContextQuery(contextQuery);
+  };
+
+  // Unified SmartGrid Light/Electric-Blue canvas + auto-collapse sidebar under 1024px
   useEffect(() => {
-    const savedTheme = localStorage.getItem("gridguard_theme") as "dark" | "light" | null;
-    if (savedTheme) {
-      setTheme(savedTheme);
-      document.documentElement.classList.toggle("dark", savedTheme === "dark");
-    } else {
-      document.documentElement.classList.add("dark");
+    setTheme("light");
+    localStorage.setItem("gridguard_theme", "light");
+    document.documentElement.classList.remove("dark");
+    if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+      setSidebarOpen(true);
     }
   }, []);
 
   const toggleSidebar = () => setSidebarOpen((prev) => !prev);
+  const toggleAssistant = () => setAssistantOpen((prev) => !prev);
 
   const toggleTheme = () => {
-    setTheme((prev) => {
-      const next = prev === "dark" ? "light" : "dark";
-      localStorage.setItem("gridguard_theme", next);
-      document.documentElement.classList.toggle("dark", next === "dark");
-      return next;
-    });
+    setTheme("light");
+    document.documentElement.classList.remove("dark");
   };
 
   // Keyboard shortcut listener for Ctrl+K / Cmd+K
@@ -73,6 +124,18 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         setActiveTab,
         searchQuery,
         setSearchQuery,
+        assistantOpen,
+        setAssistantOpen,
+        toggleAssistant,
+        assistantAssetId,
+        setAssistantAssetId,
+        assistantContextLabel,
+        assistantContextQuery,
+        setAssistantContext,
+        pendingAssistantQuery,
+        setPendingAssistantQuery,
+        openAssistantWithContext,
+        clearAssistantContext,
       }}
     >
       {children}

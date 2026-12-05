@@ -3,42 +3,51 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Zap, ArrowLeft, LogIn, Shield, CheckCircle, AlertCircle, Sparkles } from "lucide-react";
+import {
+  Zap,
+  Shield,
+  CheckCircle,
+  AlertCircle,
+  Mail,
+  Lock,
+  Eye,
+  EyeOff,
+  Wifi,
+  ArrowRight,
+  ChevronDown,
+  Users,
+} from "lucide-react";
 import { ApiError } from "@/lib/api/client";
 import { login } from "@/lib/api/auth";
 
 const DEMO_ACCOUNTS = [
   {
     role: "Grid Operator",
-    name: "Cairo Central Dispatch",
     email: "operator@gridguard.ai",
     password: "GridOperator2026!",
-    badge: "220kV Operations",
-    badgeColor: "bg-blue-500/10 text-blue-400 border-blue-500/20",
+    tag: "220kV",
+    tagStyle: "bg-[#E3F2FD] text-[#0D47A1]",
   },
   {
-    role: "AI Diagnostic Lead",
-    name: "Ahmed Mousa",
+    role: "AI Lead",
     email: "ai-engineer@gridguard.ai",
     password: "AIEngineer2026!",
-    badge: "Tabular ML & RAG",
-    badgeColor: "bg-purple-500/10 text-purple-400 border-purple-500/20",
+    tag: "ML & RAG",
+    tagStyle: "bg-[#EDE7F6] text-[#4527A0]",
   },
   {
-    role: "Cybersecurity Lead",
-    name: "Substation Security",
+    role: "Security Lead",
     email: "appsec@gridguard.ai",
     password: "SecurityLead2026!",
-    badge: "OWASP BOLA & TLS",
-    badgeColor: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
+    tag: "BOLA",
+    tagStyle: "bg-[#E8F5E9] text-[#2E7D32]",
   },
   {
-    role: "Field Technician",
-    name: "Mobile Dispatch Team",
+    role: "Field Tech",
     email: "technician@gridguard.ai",
     password: "Technician2026!",
-    badge: "Work Orders Dispatch",
-    badgeColor: "bg-amber-500/10 text-amber-400 border-amber-500/20",
+    tag: "Dispatch",
+    tagStyle: "bg-[#FFF8E1] text-[#E65100]",
   },
 ];
 
@@ -46,7 +55,8 @@ export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [remember, setRemember] = useState(true);
+  const [showPassword, setShowPassword] = useState(false);
+  const [showDemos, setShowDemos] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -60,11 +70,11 @@ export default function LoginPage() {
     try {
       const user = await login(email.trim(), password);
       setSuccessMsg(
-        `Welcome, ${user.full_name || user.email}! Redirecting to Asset Inventory...`
+        `Welcome, ${user.full_name || user.email}! Redirecting to Smart Grid Platform...`
       );
       setTimeout(() => {
         router.push("/assets");
-      }, 800);
+      }, 600);
     } catch (err: unknown) {
       const msg =
         err instanceof ApiError
@@ -77,171 +87,192 @@ export default function LoginPage() {
     }
   };
 
-  const fillDemo = (acc: typeof DEMO_ACCOUNTS[0]) => {
+  const fillDemo = (acc: (typeof DEMO_ACCOUNTS)[0]) => {
     setEmail(acc.email);
     setPassword(acc.password);
     setErrorMsg(null);
+    setShowDemos(false);
   };
 
   return (
-    <div className="min-h-screen bg-[#080d1a] text-slate-100 flex flex-col justify-center py-12 sm:px-6 lg:px-8 relative overflow-hidden">
-      {/* Background glow orbs */}
-      <div className="absolute top-1/4 left-1/4 w-[500px] h-[500px] bg-blue-600/10 rounded-full blur-[140px] pointer-events-none" />
-      <div className="absolute bottom-1/4 right-1/4 w-[400px] h-[400px] bg-indigo-600/10 rounded-full blur-[140px] pointer-events-none" />
+    <div className="min-h-screen bg-[#FFFFFF] sm:bg-[#F4F7FC] text-[#0D1B2A] flex flex-col">
+      {/* Edge-to-Edge Electric Blue Gradient Hero (Exact Screenshot 1 Proportions) */}
+      <div className="relative overflow-hidden bg-gradient-to-b from-[#093170] via-[#0D47A1] to-[#1E88E5] pt-10 pb-24 px-4 text-center text-white">
+        {/* Faint Pylon Wireframes */}
+        <svg
+          aria-hidden="true"
+          className="pointer-events-none absolute left-2 sm:left-16 bottom-2 h-56 w-56 text-white/10"
+          viewBox="0 0 200 200"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+        >
+          <path d="M100 18 L68 182 M100 18 L132 182 M52 62 L148 62 M40 106 L160 106 M76 132 L124 84 M124 132 L76 84" />
+        </svg>
+        <svg
+          aria-hidden="true"
+          className="pointer-events-none absolute right-2 sm:right-16 bottom-2 h-56 w-56 text-white/10"
+          viewBox="0 0 200 200"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+        >
+          <path d="M100 18 L68 182 M100 18 L132 182 M52 62 L148 62 M40 106 L160 106 M76 132 L124 84 M124 132 L76 84" />
+        </svg>
 
-      <div className="mx-auto max-w-6xl w-full px-4 sm:px-6 grid lg:grid-cols-12 gap-12 items-center relative z-10">
-        {/* Left Column: Role-based exploration info */}
-        <div className="hidden lg:block lg:col-span-6">
-          <Link href="/" className="inline-flex items-center gap-2.5 group mb-8">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-700 text-white shadow-lg shadow-blue-500/25 ring-1 ring-blue-400/40">
-              <Zap className="h-5 w-5 fill-current text-white" />
-            </div>
-            <span className="text-xl font-bold tracking-tight text-white">GridGuard</span>
-          </Link>
+        <div className="relative z-10 max-w-md mx-auto flex flex-col items-center">
+          <div className="inline-flex items-center gap-2 rounded-full bg-white/15 border border-white/20 px-4 py-1.5 text-xs font-medium text-white">
+            <Wifi className="w-3.5 h-3.5 text-[#E3F2FD]" />
+            <span>Online — Network Connected</span>
+          </div>
 
-          <h1 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight leading-tight">
-            High-Voltage Grid Intelligence, One Sign-in Away.
+          <div className="mt-6 flex h-16 w-16 items-center justify-center rounded-full bg-white/15 border border-white/20">
+            <Zap className="h-8 w-8 fill-current text-white" />
+          </div>
+
+          <h1 className="mt-5 text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+            Smart Grid Asset Platform
           </h1>
-          <p className="mt-4 text-sm sm:text-base text-slate-400 leading-relaxed max-w-lg">
-            Connect to your assigned substation container. Role-based scoping prevents cross-tenant data leakage while streaming real-time SCADA telemetry.
+          <p className="mt-1.5 text-xs sm:text-sm text-[#E3F2FD]/85">
+            Field &amp; Substation Secure Portal
           </p>
+        </div>
+      </div>
 
-          <div className="mt-8">
-            <p className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-3 flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-blue-400" />
-              Quick Demo Accounts (Click to Fill)
+      {/* Serene Overlapping White Sheet (Matches Screenshot 1 Breathing Room & Layout) */}
+      <div className="relative z-20 -mt-12 px-0 sm:px-4 pb-10 flex-1 flex flex-col items-center">
+        <div className="w-full max-w-[440px] rounded-t-[28px] sm:rounded-[28px] bg-white sm:border sm:border-[#E6EDF5] px-7 py-9 sm:p-10 sm:shadow-[0_12px_40px_-8px_rgba(13,27,42,0.08)]">
+          <div className="text-center">
+            <h2 className="text-2xl font-extrabold text-[#0D1B2A] tracking-tight">
+              Welcome Back
+            </h2>
+            <p className="mt-1.5 text-sm text-[#546E7A]">
+              Sign in to your account
             </p>
-            <div className="space-y-2.5">
+          </div>
+
+          {errorMsg && (
+            <div className="mt-5 p-3.5 rounded-2xl border border-[#EF9A9A] bg-[#FFEBEE] text-[#C62828] text-xs font-medium flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {successMsg && (
+            <div className="mt-5 p-3.5 rounded-2xl border border-[#A5D6A7] bg-[#E8F5E9] text-[#2E7D32] text-xs font-medium flex items-start gap-2">
+              <CheckCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{successMsg}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleSignIn} className="mt-7 space-y-4">
+            <div className="relative">
+              <Mail className="w-4 h-4 text-[#546E7A] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="Technician Email"
+                className="w-full pl-11 pr-4 py-3.5 rounded-2xl border border-[#D0DCE8] bg-white text-[#0D1B2A] placeholder-[#78909C] text-sm focus:outline-none focus:ring-2 focus:ring-[#1565C0]/20 focus:border-[#1565C0] transition"
+              />
+            </div>
+
+            <div className="relative">
+              <Lock className="w-4 h-4 text-[#546E7A] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type={showPassword ? "text" : "password"}
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Password"
+                className="w-full pl-11 pr-11 py-3.5 rounded-2xl border border-[#D0DCE8] bg-white text-[#0D1B2A] placeholder-[#78909C] text-sm focus:outline-none focus:ring-2 focus:ring-[#1565C0]/20 focus:border-[#1565C0] transition"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                className="absolute right-4 top-1/2 -translate-y-1/2 text-[#546E7A] hover:text-[#1565C0] p-1"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full mt-2 inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl bg-[#1565C0] hover:bg-[#0D47A1] text-white font-bold text-sm shadow-sm transition cursor-pointer disabled:opacity-50"
+            >
+              {loading ? (
+                <span className="size-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+              ) : (
+                <>
+                  <ArrowRight className="w-4 h-4" />
+                  <span>Authenticate</span>
+                </>
+              )}
+            </button>
+          </form>
+
+          {/* Clean OR Divider matching Screenshot 1 */}
+          <div className="my-5 flex items-center gap-3">
+            <div className="h-px flex-1 bg-[#E6EDF5]" />
+            <span className="text-xs font-semibold text-[#78909C]">OR</span>
+            <div className="h-px flex-1 bg-[#E6EDF5]" />
+          </div>
+
+          {/* Clean Outlined Secondary Button (Matches Screenshot 1 Offline Button Geometry) */}
+          <button
+            type="button"
+            onClick={() => setShowDemos((prev) => !prev)}
+            className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-2xl border border-[#D0DCE8] bg-white hover:bg-[#F4F7FC] hover:border-[#1565C0] text-[#0D1B2A] font-bold text-xs transition cursor-pointer"
+          >
+            <Users className="w-4 h-4 text-[#1565C0]" />
+            <span>Quick Demo Accounts</span>
+            <ChevronDown
+              className={`w-4 h-4 text-[#546E7A] transition-transform ${
+                showDemos ? "rotate-180" : ""
+              }`}
+            />
+          </button>
+
+          {showDemos && (
+            <div className="mt-3 grid grid-cols-2 gap-2">
               {DEMO_ACCOUNTS.map((a) => (
                 <button
                   key={a.email}
                   type="button"
                   onClick={() => fillDemo(a)}
-                  className="w-full text-left p-3.5 rounded-xl border border-slate-800 bg-slate-900/70 hover:bg-slate-800 hover:border-blue-500/40 transition-all flex items-center justify-between group"
+                  className="p-2.5 rounded-2xl border border-[#E6EDF5] bg-[#F4F7FC] hover:bg-[#E3F2FD] hover:border-[#1565C0] text-left transition cursor-pointer"
                 >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold text-white group-hover:text-blue-300 transition-colors">
-                        {a.role}
-                      </span>
-                      <span className={`text-[10px] px-2 py-0.5 rounded border ${a.badgeColor}`}>
-                        {a.badge}
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400 font-mono mt-0.5">{a.email}</p>
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-xs font-bold text-[#0D1B2A] truncate">
+                      {a.role}
+                    </span>
+                    <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${a.tagStyle}`}>
+                      {a.tag}
+                    </span>
                   </div>
-                  <span className="text-xs text-slate-500 group-hover:text-blue-400 font-medium transition-colors">
-                    Use &rarr;
-                  </span>
+                  <p className="text-[10px] text-[#546E7A] font-mono truncate mt-0.5">
+                    {a.email}
+                  </p>
                 </button>
               ))}
             </div>
-          </div>
-        </div>
+          )}
 
-        {/* Right Column: Sign In Form */}
-        <div className="lg:col-span-6 max-w-md w-full mx-auto">
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-8 shadow-2xl backdrop-blur-xl">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-800/80 mb-6">
-              <Link
-                href="/"
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white transition-colors"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                Back to Home
+          {/* Subtle Security Footer matching Screenshot 1 */}
+          <div className="mt-7 space-y-2 text-center">
+            <div className="inline-flex items-center gap-1.5 text-xs text-[#546E7A]">
+              <span>Secure • Role-Scoped JWT &amp; AES-256 Vault</span>
+              <Shield className="w-3.5 h-3.5 text-[#1565C0]" />
+            </div>
+            <p className="text-xs text-[#546E7A]">
+              New to the substation?{" "}
+              <Link href="/signup" className="text-[#1565C0] font-bold hover:text-[#0D47A1]">
+                Create Account
               </Link>
-              <span className="text-[11px] font-mono text-emerald-400 flex items-center gap-1">
-                <span className="size-1.5 rounded-full bg-emerald-400 animate-ping" />
-                Secure Encrypted Session
-              </span>
-            </div>
-
-            <h2 className="text-2xl font-bold text-white tracking-tight">Sign In</h2>
-            <p className="mt-1 text-xs text-slate-400">
-              Enter your credentials to access the electrical grid management console.
             </p>
-
-            {errorMsg && (
-              <div className="mt-4 p-3 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-300 text-xs flex items-start gap-2.5">
-                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
-                <span>{errorMsg}</span>
-              </div>
-            )}
-
-            {successMsg && (
-              <div className="mt-4 p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 text-xs flex items-start gap-2.5">
-                <CheckCircle className="w-4 h-4 shrink-0 text-emerald-400 mt-0.5" />
-                <span>{successMsg}</span>
-              </div>
-            )}
-
-            <form onSubmit={handleSignIn} className="mt-6 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Email Address
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="operator@gridguard.ai"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-800 bg-slate-950/80 text-white placeholder-slate-500 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
-                />
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs font-medium text-slate-300">
-                    Password
-                  </label>
-                </div>
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••••••"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-800 bg-slate-950/80 text-white placeholder-slate-500 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all"
-                />
-              </div>
-
-              <div className="flex items-center justify-between pt-1">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={remember}
-                    onChange={(e) => setRemember(e.target.checked)}
-                    className="rounded border-slate-700 bg-slate-900 text-blue-600 focus:ring-blue-500 focus:ring-offset-slate-950"
-                  />
-                  <span className="text-xs text-slate-400">Remember session</span>
-                </label>
-              </div>
-
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full mt-2 inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-sm shadow-lg shadow-blue-500/25 transition-all disabled:opacity-50"
-              >
-                {loading ? (
-                  <span className="size-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
-                ) : (
-                  <>
-                    <LogIn className="w-4 h-4" />
-                    Sign In to Platform
-                  </>
-                )}
-              </button>
-            </form>
-
-            <div className="mt-6 pt-5 border-t border-slate-800 text-center">
-              <p className="text-xs text-slate-400">
-                Don&apos;t have an authorized account?{" "}
-                <Link href="/signup" className="text-blue-400 font-semibold hover:text-blue-300 transition-colors">
-                  Sign up here
-                </Link>
-              </p>
-            </div>
           </div>
         </div>
       </div>

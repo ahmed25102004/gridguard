@@ -1,8 +1,10 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useDashboard, NavTab } from "./DashboardContext";
+import { AssistantDrawer } from "../assistant/AssistantDrawer";
 import {
   Zap,
   Layers,
@@ -13,15 +15,21 @@ import {
   ShieldCheck,
   Search,
   Bell,
-  Sun,
-  Moon,
   ChevronDown,
   Activity,
   Menu,
   X,
-  Radio,
-  SlidersHorizontal,
+  CheckCircle2,
+  Home,
 } from "lucide-react";
+
+const TAB_LABELS: Record<NavTab, string> = {
+  inventory: "Asset Inventory",
+  gis: "Spatial Radar (GIS)",
+  scada: "SCADA Telemetry",
+  manuals: "OEM K-Base",
+  audit: "Audit & Dispatch",
+};
 
 export function DashboardShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -34,12 +42,13 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   const {
     sidebarOpen,
     toggleSidebar,
-    theme,
-    toggleTheme,
+    setSidebarOpen,
     activeTab,
     setActiveTab,
     searchQuery,
     setSearchQuery,
+    toggleAssistant,
+    assistantOpen,
   } = useDashboard();
 
   const [substationMenuOpen, setSubstationMenuOpen] = useState(false);
@@ -50,14 +59,28 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
     return <>{children}</>;
   }
 
-  const navItems: { id: NavTab; label: string; icon: React.ReactNode; group: "operations" | "intelligence"; badge?: string; badgeColor?: string }[] = [
+  const handleNavClick = (id: NavTab) => {
+    setActiveTab(id);
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      setSidebarOpen(false);
+    }
+  };
+
+  const navItems: {
+    id: NavTab;
+    label: string;
+    icon: React.ReactNode;
+    group: "operations" | "intelligence";
+    badge?: string;
+    badgeColor?: string;
+  }[] = [
     {
       id: "inventory",
       label: "Asset Inventory",
       icon: <Layers className="w-4 h-4" />,
       group: "operations",
-      badge: "524",
-      badgeColor: "bg-blue-500/10 text-blue-400 border-blue-500/20",
+      badge: "12",
+      badgeColor: "bg-[#E3F2FD] text-[#0D47A1] border-[#90CAF9]",
     },
     {
       id: "gis",
@@ -65,7 +88,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
       icon: <MapPin className="w-4 h-4" />,
       group: "operations",
       badge: "PostGIS",
-      badgeColor: "bg-cyan-500/10 text-cyan-400 border-cyan-500/20",
+      badgeColor: "bg-[#E3F2FD] text-[#1565C0] border-[#90CAF9]",
     },
     {
       id: "scada",
@@ -73,120 +96,115 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
       icon: <Activity className="w-4 h-4" />,
       group: "operations",
       badge: "Live",
-      badgeColor: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
-    },
-    {
-      id: "rag",
-      label: "RAG Manuals AI",
-      icon: <Sparkles className="w-4 h-4" />,
-      group: "intelligence",
-      badge: "3072d",
-      badgeColor: "bg-indigo-500/20 text-indigo-300 border-indigo-500/30",
+      badgeColor: "bg-[#E8F5E9] text-[#2E7D32] border-[#A5D6A7]",
     },
     {
       id: "manuals",
-      label: "OEM K-Base (ABB/Siemens)",
+      label: "OEM K-Base",
       icon: <BookOpen className="w-4 h-4" />,
       group: "intelligence",
       badge: "PDFs",
-      badgeColor: "bg-slate-800 text-slate-400 border-slate-700",
+      badgeColor: "bg-[#ECEFF1] text-[#263238] border-[#CFD8DC]",
     },
     {
       id: "audit",
       label: "Audit & Dispatch",
       icon: <History className="w-4 h-4" />,
       group: "intelligence",
-      badge: "3 Alerts",
-      badgeColor: "bg-rose-500/15 text-rose-400 border-rose-500/30",
+      badge: "Alerts",
+      badgeColor: "bg-[#FFEBEE] text-[#C62828] border-[#EF9A9A]",
     },
   ];
 
   return (
-    <div className={`min-h-screen flex w-full transition-colors duration-200 ${theme === "dark" ? "bg-[#070b14] text-slate-100" : "bg-slate-50 text-slate-900"}`}>
-      {/* Collapsible Left Sidebar */}
+    <div className="min-h-screen flex w-full bg-[#F4F7FC] text-[#0D1B2A]">
+      {/* Backdrop when drawer-style sidebar is open on < 1024px */}
+      {sidebarOpen && (
+        <div
+          onClick={toggleSidebar}
+          className="fixed inset-0 z-30 bg-[#0D1B2A]/40 backdrop-blur-[1px] lg:hidden"
+        />
+      )}
+
+      {/* Crisp White Sidebar (Calm Elevated Cards Matching Mobile Home) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex flex-col justify-between shrink-0 transition-all duration-300 ease-in-out border-r ${
-          sidebarOpen ? "w-72 translate-x-0" : "-translate-x-full lg:translate-x-0 lg:w-0 lg:border-transparent lg:overflow-hidden"
-        } ${
-          theme === "dark"
-            ? "bg-[#0b101d]/95 border-slate-800/80 backdrop-blur-xl"
-            : "bg-white/95 border-slate-200 backdrop-blur-xl shadow-lg"
+        className={`fixed inset-y-0 left-0 z-40 h-full flex flex-col shrink-0 transition-all duration-300 ease-in-out border-r border-[#E2EAF2] bg-white shadow-sm ${
+          sidebarOpen
+            ? "w-72 translate-x-0"
+            : "-translate-x-full lg:translate-x-0 lg:w-0 lg:border-transparent lg:overflow-hidden"
         }`}
       >
-        <div className="p-4 space-y-5 overflow-y-auto w-72">
-          {/* Brand Header */}
-          <div className="flex items-center justify-between px-2 pt-1">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-cyan-400 flex items-center justify-center text-white shadow-lg shadow-blue-500/20 shrink-0">
-                <Zap className="w-5 h-5 fill-white text-white" />
+        <div className="flex-1 min-h-0 p-4 space-y-4 overflow-y-auto w-72">
+          {/* Brand Header (Links back to Platform Home /) */}
+          <div className="flex items-center justify-between px-1 pt-0.5">
+            <Link href="/" className="flex items-center gap-2.5 group">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#093170] via-[#1565C0] to-[#1E88E5] flex items-center justify-center text-white shadow-sm shrink-0 group-hover:scale-105 transition">
+                <Zap className="w-4 h-4 fill-white text-white" />
               </div>
               <div>
                 <div className="flex items-center gap-1.5">
-                  <span className={`font-bold tracking-tight text-base ${theme === "dark" ? "text-white" : "text-slate-900"}`}>
-                    GridGuard
+                  <span className="font-extrabold tracking-tight text-sm text-[#0D1B2A] group-hover:text-[#1565C0] transition">
+                    SmartGrid
                   </span>
-                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-400 border border-blue-500/30">
-                    AI
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#E3F2FD] text-[#0D47A1]">
+                    Web
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-400 font-medium">
-                  Substation Asset Intelligence
+                <p className="text-[11px] text-[#546E7A] font-medium">
+                  ← Platform Home
                 </p>
               </div>
-            </div>
+            </Link>
 
-            {/* Mobile close sidebar button */}
             <button
               onClick={toggleSidebar}
-              className="lg:hidden p-1.5 rounded-lg text-slate-400 hover:text-white"
+              aria-label="Close sidebar"
+              className="lg:hidden p-1.5 rounded-xl text-[#546E7A] hover:text-[#0D1B2A] hover:bg-[#EEF3FA]"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Substation Scope Selector Dropdown */}
+          {/* Substation Selector */}
           <div className="relative">
             <button
               onClick={() => setSubstationMenuOpen(!substationMenuOpen)}
-              className={`w-full p-2.5 rounded-xl border flex items-center justify-between transition cursor-pointer text-left ${
-                theme === "dark"
-                  ? "bg-slate-900/90 border-slate-800 hover:border-slate-700"
-                  : "bg-slate-50 border-slate-200 hover:border-slate-300"
-              }`}
+              className="w-full p-3 rounded-2xl border border-[#E2EAF2] bg-[#F8FAFC] hover:border-[#1565C0] flex items-center justify-between transition cursor-pointer text-left"
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-lg bg-blue-600/20 border border-blue-500/30 text-blue-400 font-bold text-xs flex items-center justify-center font-mono shrink-0">
+                <div className="w-8 h-8 rounded-xl bg-[#E3F2FD] text-[#0D47A1] font-extrabold text-xs flex items-center justify-center font-mono shrink-0">
                   CA
                 </div>
                 <div className="truncate">
-                  <h4 className={`text-xs font-bold truncate ${theme === "dark" ? "text-slate-200" : "text-slate-900"}`}>
+                  <h4 className="text-xs font-bold truncate text-[#0D1B2A]">
                     {selectedSubstation}
                   </h4>
-                  <p className="text-[10px] text-slate-400 font-mono">
-                    524 assets · 2 zones
+                  <p className="text-[10px] text-[#546E7A] font-mono">
+                    2 Substation Zones
                   </p>
                 </div>
               </div>
-              <ChevronDown className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${substationMenuOpen ? "rotate-180" : ""}`} />
+              <ChevronDown
+                className={`w-4 h-4 text-[#546E7A] shrink-0 transition-transform ${
+                  substationMenuOpen ? "rotate-180" : ""
+                }`}
+              />
             </button>
 
-            {/* Dropdown Options */}
             {substationMenuOpen && (
-              <div className={`absolute top-full left-0 right-0 mt-1.5 p-1 rounded-xl border shadow-xl z-50 text-xs ${
-                theme === "dark" ? "bg-slate-900 border-slate-700 text-slate-200" : "bg-white border-slate-200 text-slate-800"
-              }`}>
+              <div className="absolute top-full left-0 right-0 mt-1.5 p-1.5 rounded-2xl border border-[#E2EAF2] bg-white shadow-xl z-50 text-xs space-y-1">
                 <button
                   onClick={() => {
                     setSelectedSubstation("Cairo North Primary (220kV)");
                     setSubstationMenuOpen(false);
                   }}
-                  className={`w-full px-3 py-2 text-left rounded-lg transition font-medium flex items-center justify-between ${
+                  className={`w-full px-3 py-2 text-left rounded-xl transition font-semibold flex items-center justify-between ${
                     selectedSubstation.includes("Cairo")
-                      ? "bg-blue-600 text-white font-bold"
-                      : "hover:bg-slate-800/40"
+                      ? "bg-[#1565C0] text-white"
+                      : "text-[#0D1B2A] hover:bg-[#EEF3FA]"
                   }`}
                 >
-                  <span>Cairo North Primary (SUB-CAI-01)</span>
+                  <span>Cairo North (SUB-CAI-01)</span>
                   <span className="font-mono text-[10px]">220kV</span>
                 </button>
                 <button
@@ -194,200 +212,207 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                     setSelectedSubstation("Alexandria Industrial (132kV)");
                     setSubstationMenuOpen(false);
                   }}
-                  className={`w-full px-3 py-2 text-left rounded-lg transition font-medium flex items-center justify-between ${
+                  className={`w-full px-3 py-2 text-left rounded-xl transition font-semibold flex items-center justify-between ${
                     selectedSubstation.includes("Alexandria")
-                      ? "bg-blue-600 text-white font-bold"
-                      : "hover:bg-slate-800/40"
+                      ? "bg-[#1565C0] text-white"
+                      : "text-[#0D1B2A] hover:bg-[#EEF3FA]"
                   }`}
                 >
-                  <span>Alexandria Industrial (SUB-ALX-02)</span>
+                  <span>Alexandria (SUB-ALX-02)</span>
                   <span className="font-mono text-[10px]">132kV</span>
                 </button>
               </div>
             )}
           </div>
 
-          {/* Navigation Menus */}
-          <nav className="space-y-5 text-xs font-semibold">
-            {/* Grid Operations Group */}
-            <div className="space-y-1">
-              <span className="px-2.5 text-[10px] font-bold tracking-wider uppercase text-slate-500">
+          {/* Navigation Cards */}
+          <nav className="space-y-4 text-xs font-semibold">
+            <div className="space-y-2">
+              <span className="px-1 text-[10px] font-bold tracking-wider uppercase text-[#546E7A]">
                 Grid Operations
               </span>
-              {navItems.filter((i) => i.group === "operations").map((item) => {
-                const isActive = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => setActiveTab(item.id)}
-                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl transition text-left ${
-                      isActive
-                        ? "bg-gradient-to-r from-blue-600/20 to-blue-500/10 text-blue-400 border border-blue-500/30 shadow-sm font-bold"
-                        : theme === "dark"
-                        ? "text-slate-400 hover:text-slate-200 hover:bg-slate-900/60"
-                        : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      {item.icon}
-                      <span>{item.label}</span>
-                    </div>
-                    {item.badge && (
-                      <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${item.badgeColor}`}>
-                        {item.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+              {navItems
+                .filter((i) => i.group === "operations")
+                .map((item) => {
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      onClick={() => handleNavClick(item.id)}
+                      className={`w-full flex items-center justify-between p-2.5 rounded-2xl border transition text-left cursor-pointer ${
+                        isActive
+                          ? "bg-[#E3F2FD]/85 border-[#1565C0] text-[#0D47A1] shadow-sm"
+                          : "bg-white border-[#E2EAF2] text-[#0D1B2A] hover:border-[#90CAF9] hover:bg-[#F8FAFC]"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                            isActive
+                              ? "bg-[#1565C0] text-white"
+                              : "bg-[#E3F2FD] text-[#1565C0]"
+                          }`}
+                        >
+                          {item.icon}
+                        </div>
+                        <span className="text-xs font-bold truncate">{item.label}</span>
+                      </div>
+                      {item.badge && (
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 ml-2 ${item.badgeColor}`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
             </div>
 
-            {/* AI & Diagnostics Group */}
-            <div className="space-y-1">
-              <span className="px-2.5 text-[10px] font-bold tracking-wider uppercase text-slate-500">
-                Intelligence & Safety
+            <div className="space-y-2">
+              <span className="px-1 text-[10px] font-bold tracking-wider uppercase text-[#546E7A]">
+                Intelligence &amp; Safety
               </span>
-              {navItems.filter((i) => i.group === "intelligence").map((item) => {
-                const isActive = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => setActiveTab(item.id)}
-                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl transition text-left ${
-                      isActive
-                        ? "bg-gradient-to-r from-blue-600/20 to-blue-500/10 text-blue-400 border border-blue-500/30 shadow-sm font-bold"
-                        : theme === "dark"
-                        ? "text-slate-400 hover:text-slate-200 hover:bg-slate-900/60"
-                        : "text-slate-600 hover:text-slate-900 hover:bg-slate-100"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      {item.icon}
-                      <span>{item.label}</span>
-                    </div>
-                    {item.badge && (
-                      <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${item.badgeColor}`}>
-                        {item.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+              {navItems
+                .filter((i) => i.group === "intelligence")
+                .map((item) => {
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      onClick={() => handleNavClick(item.id)}
+                      className={`w-full flex items-center justify-between p-2.5 rounded-2xl border transition text-left cursor-pointer ${
+                        isActive
+                          ? "bg-[#E3F2FD]/85 border-[#1565C0] text-[#0D47A1] shadow-sm"
+                          : "bg-white border-[#E2EAF2] text-[#0D1B2A] hover:border-[#90CAF9] hover:bg-[#F8FAFC]"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                            isActive
+                              ? "bg-[#1565C0] text-white"
+                              : "bg-[#E3F2FD] text-[#1565C0]"
+                          }`}
+                        >
+                          {item.icon}
+                        </div>
+                        <span className="text-xs font-bold truncate">{item.label}</span>
+                      </div>
+                      {item.badge && (
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 ml-2 ${item.badgeColor}`}
+                        >
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
             </div>
           </nav>
         </div>
 
-        {/* Bottom Platform Card */}
-        <div className="p-4 border-t border-slate-800/60">
-          <div className={`p-3 rounded-2xl border ${
-            theme === "dark" ? "bg-slate-950 border-slate-800/80" : "bg-slate-100 border-slate-200"
-          }`}>
-            <div className="flex items-center gap-2 font-bold text-xs mb-1">
-              <ShieldCheck className="w-4 h-4 text-blue-500" />
-              <span className={theme === "dark" ? "text-white" : "text-slate-900"}>GridGuard 2.0</span>
+        {/* Bottom Platform Security Status Card (Pinned cleanly below scroll region, zero overlap) */}
+        <div className="shrink-0 p-4 border-t border-[#EEF3FA] bg-[#F8FAFC] w-72">
+          <div className="p-3 rounded-2xl border border-[#E2EAF2] bg-white space-y-1.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-bold text-xs text-[#0D1B2A]">
+                <ShieldCheck className="w-4 h-4 text-[#1565C0]" />
+                <span>Security &amp; Session</span>
+              </div>
+              <CheckCircle2 className="w-4 h-4 text-[#2E7D32]" />
             </div>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              Autonomous grid defense and AI asset health verification.
+            <p className="text-[11px] text-[#546E7A] leading-snug">
+              JWT session &amp; tenant isolation active.
             </p>
           </div>
         </div>
       </aside>
 
-      {/* Main Container (Expands when sidebar is toggled!) */}
+      {/* Main Container */}
       <div
         className={`flex-1 flex flex-col min-w-0 transition-all duration-300 ease-in-out ${
           sidebarOpen ? "lg:pl-72" : "pl-0"
         }`}
       >
-        {/* Top Header Bar */}
-        <header
-          className={`sticky top-0 z-30 h-16 border-b px-4 lg:px-8 flex items-center justify-between gap-4 transition-colors ${
-            theme === "dark"
-              ? "bg-[#070b14]/90 border-slate-800/80 backdrop-blur-md"
-              : "bg-white/90 border-slate-200 backdrop-blur-md shadow-sm"
-          }`}
-        >
-          {/* Left: Sidebar Toggle Hamburger Button + Active Tab Badge */}
-          <div className="flex items-center gap-3">
+        {/* Clean Electric Blue AppBar (Matching Mobile AppBar Calm Proportions) */}
+        <header className="sticky top-0 z-20 h-16 px-4 lg:px-7 flex items-center justify-between gap-3 bg-gradient-to-r from-[#093170] via-[#0D47A1] to-[#1565C0] text-white shadow-sm">
+          {/* Left: Sidebar Toggle + Clean Title + Quick Home Link */}
+          <div className="flex items-center gap-2.5 shrink-0">
             <button
               onClick={toggleSidebar}
-              className={`p-2 rounded-xl border transition ${
-                theme === "dark"
-                  ? "border-slate-800 bg-slate-900/80 text-slate-300 hover:text-white hover:bg-slate-800"
-                  : "border-slate-200 bg-slate-100 text-slate-700 hover:text-slate-950 hover:bg-slate-200"
-              }`}
+              aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+              className="p-2 rounded-xl border border-white/20 bg-white/10 text-white hover:bg-white/20 transition cursor-pointer"
               title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
             >
               <Menu className="w-4 h-4" />
             </button>
 
-            <div className="hidden sm:flex items-center gap-2 text-xs font-semibold">
-              <span className="text-slate-400">View:</span>
-              <span className="capitalize px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-400 border border-blue-500/20 font-mono">
-                {activeTab}
+            <Link
+              href="/"
+              title="Back to Platform Home Page"
+              className="p-2 rounded-xl border border-white/20 bg-white/10 text-white hover:bg-white/20 transition"
+            >
+              <Home className="w-4 h-4" />
+            </Link>
+
+            <div className="hidden sm:flex items-center gap-2">
+              <span className="text-sm font-bold tracking-tight text-white whitespace-nowrap">
+                {TAB_LABELS[activeTab]}
               </span>
             </div>
           </div>
 
-          {/* Middle: Active Global Search Bar */}
-          <div className="relative max-w-lg w-full flex-1 mx-2">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          {/* Middle: Crisp White Search Pill */}
+          <div className="relative max-w-md w-full flex-1">
+            <Search className="w-4 h-4 text-[#546E7A] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               id="global-search-input"
               type="text"
-              placeholder="Search assets, telemetry, manuals, or press ⌘K..."
+              placeholder="Search assets, telemetry, or manuals..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className={`w-full pl-10 pr-12 py-2 text-xs rounded-xl border focus:outline-none focus:ring-1 focus:ring-blue-500 transition ${
-                theme === "dark"
-                  ? "bg-slate-950/80 border-slate-800 text-slate-200 focus:border-blue-500"
-                  : "bg-slate-100 border-slate-200 text-slate-900 focus:border-blue-600 focus:bg-white"
-              }`}
+              className="w-full pl-10 pr-11 py-2 text-xs rounded-2xl border border-white/30 bg-white text-[#0D1B2A] placeholder-[#78909C] focus:outline-none focus:ring-2 focus:ring-[#90CAF9] shadow-sm transition"
             />
-            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-mono text-slate-400 bg-slate-800/80 px-1.5 py-0.5 rounded border border-slate-700/60 hidden sm:inline-block">
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-mono text-[#546E7A] bg-[#EEF3FA] px-1.5 py-0.5 rounded-md border border-[#D0DCE8] hidden sm:inline-block pointer-events-none">
               ⌘K
             </span>
           </div>
 
-          {/* Right: Actions, Notifications, Theme Toggle & Avatar */}
-          <div className="flex items-center gap-2.5">
-            {/* Quick Tab Switcher Button */}
+          {/* Right: Single Desktop AI Copilot Pill, Notifications & Avatar */}
+          <div className="flex items-center gap-2.5 shrink-0">
             <button
-              onClick={() => setActiveTab(activeTab === "rag" ? "inventory" : "rag")}
-              className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-semibold shadow-md shadow-blue-500/20 transition"
+              onClick={toggleAssistant}
+              className="hidden md:flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#101720] hover:bg-[#1E2631] border border-[#263240] text-white text-xs font-bold shadow-sm transition cursor-pointer whitespace-nowrap"
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>{activeTab === "rag" ? "View Inventory" : "RAG Assistant"}</span>
+              <Sparkles className="w-3.5 h-3.5 text-[#64B5F6]" />
+              <span>{assistantOpen ? "Hide AI Copilot" : "AI Copilot"}</span>
             </button>
 
-            {/* Notification Bell with Toggleable Popover */}
             <div className="relative">
               <button
                 onClick={() => setNotificationsOpen(!notificationsOpen)}
-                className={`relative p-2 rounded-xl border transition ${
-                  theme === "dark"
-                    ? "border-slate-800 bg-slate-900/80 text-slate-300 hover:text-white"
-                    : "border-slate-200 bg-slate-100 text-slate-700 hover:text-slate-950"
-                }`}
+                className="relative p-2 rounded-xl border border-white/20 bg-white/10 text-white hover:bg-white/20 transition cursor-pointer"
                 title="Notifications"
               >
                 <Bell className="w-4 h-4" />
-                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-blue-500"></span>
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#FFCC80] ring-2 ring-[#0D47A1]" />
               </button>
 
               {notificationsOpen && (
-                <div className={`absolute right-0 mt-2 w-80 p-3 rounded-2xl border shadow-2xl z-50 text-xs space-y-2 ${
-                  theme === "dark" ? "bg-slate-900 border-slate-700 text-slate-200" : "bg-white border-slate-200 text-slate-900"
-                }`}>
-                  <div className="flex items-center justify-between border-b pb-2 border-slate-800 font-bold">
+                <div className="absolute right-0 mt-2.5 w-80 p-4 rounded-2xl border border-[#E2EAF2] bg-white text-[#0D1B2A] shadow-xl z-50 text-xs space-y-2.5">
+                  <div className="flex items-center justify-between border-b border-[#EEF3FA] pb-2.5 font-bold">
                     <span>Substation Notifications</span>
-                    <span className="text-[10px] text-blue-400 font-mono">3 New</span>
+                    <span className="text-[10px] text-[#1565C0] bg-[#E3F2FD] px-2 py-0.5 rounded-full font-bold">
+                      2 Active
+                    </span>
                   </div>
-                  <div className="space-y-1.5">
-                    <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-300">
+                  <div className="space-y-2">
+                    <div className="p-3 rounded-xl border border-[#EF9A9A] bg-[#FFEBEE] text-[#C62828]">
                       <strong>Critical:</strong> SF6 gas low pressure on AST-SWT-010.
                     </div>
-                    <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-300">
+                    <div className="p-3 rounded-xl border border-[#FFCC80] bg-[#FFF8E1] text-[#E65100]">
                       <strong>Maintenance:</strong> OTI/WTI calibration due for AST-TRF-002.
                     </div>
                   </div>
@@ -395,31 +420,20 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
               )}
             </div>
 
-            {/* Working Light / Dark Theme Toggle! */}
-            <button
-              onClick={toggleTheme}
-              className={`p-2 rounded-xl border transition ${
-                theme === "dark"
-                  ? "border-slate-800 bg-slate-900/80 text-amber-400 hover:text-amber-300 hover:bg-slate-800"
-                  : "border-slate-200 bg-slate-100 text-slate-700 hover:text-slate-950 hover:bg-slate-200"
-              }`}
-              title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
-            >
-              {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-
-            {/* User Profile Avatar Pill */}
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-cyan-500 to-blue-600 text-white font-bold text-xs flex items-center justify-center shadow-md">
+            <div className="w-9 h-9 rounded-full bg-white text-[#0D47A1] font-extrabold text-xs flex items-center justify-center shadow-sm">
               AM
             </div>
           </div>
         </header>
 
         {/* Page Content Viewport */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1700px] w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1600px] w-full mx-auto">
           {children}
         </main>
       </div>
+
+      {/* Slide-out AI Maintenance Assistant Sidebar Drawer */}
+      <AssistantDrawer />
     </div>
   );
 }
