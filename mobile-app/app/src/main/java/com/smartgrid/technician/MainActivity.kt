@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ElectricalServices
@@ -74,6 +75,11 @@ import com.smartgrid.technician.features.auth.AuthState
 import com.smartgrid.technician.features.auth.AuthViewModel
 import com.smartgrid.technician.features.auth.LoginScreen
 import com.smartgrid.technician.features.auth.UserSession
+import com.smartgrid.technician.features.tasks.ui.TaskDetailScreen
+import com.smartgrid.technician.features.tasks.ui.TaskDetailViewModel
+import com.smartgrid.technician.features.tasks.ui.TaskListScreen
+import com.smartgrid.technician.features.tasks.ui.TaskListViewModel
+import com.smartgrid.technician.features.tasks.ui.WorkLogFormScreen
 import com.smartgrid.technician.ui.theme.AppBackground
 import com.smartgrid.technician.ui.theme.AppOutline
 import com.smartgrid.technician.ui.theme.AppTextPrimary
@@ -131,6 +137,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val taskListViewModel: TaskListViewModel by viewModels {
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                val app = application as SmartGridApplication
+                return TaskListViewModel(
+                    taskRepository = app.container.taskRepository,
+                    connectivityObserver = app.container.connectivityObserver
+                ) as T
+            }
+        }
+    }
+
+    private val taskDetailViewModel: TaskDetailViewModel by viewModels {
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                val app = application as SmartGridApplication
+                return TaskDetailViewModel(
+                    taskRepository = app.container.taskRepository,
+                    connectivityObserver = app.container.connectivityObserver
+                ) as T
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -152,6 +184,7 @@ class MainActivity : ComponentActivity() {
 
                             var currentDestination by rememberSaveable { mutableStateOf("dashboard") }
                             var activeAssetId by rememberSaveable { mutableStateOf<String?>(null) }
+                            var activeWorkOrderId by rememberSaveable { mutableStateOf<String?>(null) }
 
                             when (currentDestination) {
                                 "assets" -> {
@@ -173,11 +206,54 @@ class MainActivity : ComponentActivity() {
                                         onBackClick = { currentDestination = "assets" }
                                     )
                                 }
+                                "tasks" -> {
+                                    BackHandler { currentDestination = "dashboard" }
+                                    TaskListScreen(
+                                        viewModel = taskListViewModel,
+                                        onWorkOrderClick = { order ->
+                                            activeWorkOrderId = order.id
+                                            currentDestination = "task_detail"
+                                        },
+                                        onBackClick = { currentDestination = "dashboard" }
+                                    )
+                                }
+                                "task_detail" -> {
+                                    BackHandler {
+                                        taskListViewModel.loadTasks()
+                                        currentDestination = "tasks"
+                                    }
+                                    TaskDetailScreen(
+                                        workOrderId = activeWorkOrderId ?: "",
+                                        viewModel = taskDetailViewModel,
+                                        onOpenWorkLog = { order ->
+                                            activeWorkOrderId = order.id
+                                            currentDestination = "work_log"
+                                        },
+                                        onBackClick = {
+                                            taskListViewModel.loadTasks()
+                                            currentDestination = "tasks"
+                                        }
+                                    )
+                                }
+                                "work_log" -> {
+                                    BackHandler { currentDestination = "task_detail" }
+                                    WorkLogFormScreen(
+                                        workOrderId = activeWorkOrderId ?: "",
+                                        technicianId = authenticatedState.session.userId,
+                                        viewModel = taskDetailViewModel,
+                                        onSavedAndBack = { currentDestination = "task_detail" },
+                                        onBackClick = { currentDestination = "task_detail" }
+                                    )
+                                }
                                 else -> {
                                     TechnicianWorkspaceScreen(
                                         session = authenticatedState.session,
                                         isOffline = authenticatedState.isOffline,
                                         onNavigateToAssets = { currentDestination = "assets" },
+                                        onNavigateToTasks = {
+                                            taskListViewModel.loadTasks()
+                                            currentDestination = "tasks"
+                                        },
                                         onLogout = { authViewModel.logout() }
                                     )
                                 }
@@ -198,6 +274,7 @@ fun TechnicianWorkspaceScreen(
     session: UserSession,
     isOffline: Boolean,
     onNavigateToAssets: () -> Unit,
+    onNavigateToTasks: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -350,6 +427,65 @@ fun TechnicianWorkspaceScreen(
                             color = bannerTint.copy(alpha = 0.85f)
                         )
                     }
+                }
+            }
+
+            // ── ASSIGNED WORK ORDERS ACTION CARD (SPRINT 3) ─────────────
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onNavigateToTasks),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ElectricBlueContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Assignment,
+                                contentDescription = null,
+                                tint = ElectricBlue,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column {
+                            Text(
+                                text = "Assigned Work Orders",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = AppTextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Priority Tasks, Status Flow & Work Logs",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SlateBlue
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = "Navigate to Assigned Work Orders",
+                        tint = ElectricBlue
+                    )
                 }
             }
 

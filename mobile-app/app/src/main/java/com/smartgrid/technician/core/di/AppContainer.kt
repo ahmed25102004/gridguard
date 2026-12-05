@@ -4,6 +4,8 @@ import android.content.Context
 import com.smartgrid.technician.BuildConfig
 import com.smartgrid.technician.core.database.LocalDb
 import com.smartgrid.technician.core.database.SqlCipherLocalDb
+import com.smartgrid.technician.core.database.SqlCipherWorkOrderDao
+import com.smartgrid.technician.core.database.WorkOrderDao
 import com.smartgrid.technician.core.network.ApiClient
 import com.smartgrid.technician.core.network.ApiService
 import com.smartgrid.technician.core.network.ConnectivityObserver
@@ -14,6 +16,8 @@ import com.smartgrid.technician.features.assets.data.AssetRepository
 import com.smartgrid.technician.features.assets.data.AssetRepositoryImpl
 import com.smartgrid.technician.features.auth.AuthRepository
 import com.smartgrid.technician.features.auth.AuthRepositoryImpl
+import com.smartgrid.technician.features.tasks.data.TaskRepository
+import com.smartgrid.technician.features.tasks.data.TaskRepositoryImpl
 
 /**
  * Dependency container providing core and feature singletons for the application.
@@ -21,10 +25,12 @@ import com.smartgrid.technician.features.auth.AuthRepositoryImpl
 interface AppContainer {
     val secureStorage: SecureStorage
     val localDb: LocalDb
+    val workOrderDao: WorkOrderDao
     val connectivityObserver: ConnectivityObserver
     val apiService: ApiService
     val authRepository: AuthRepository
     val assetRepository: AssetRepository
+    val taskRepository: TaskRepository
 }
 
 class DefaultAppContainer(private val context: Context) : AppContainer {
@@ -41,6 +47,10 @@ class DefaultAppContainer(private val context: Context) : AppContainer {
                 initialize(passphrase)
             } catch (_: Exception) {}
         }
+    }
+
+    override val workOrderDao: WorkOrderDao by lazy {
+        SqlCipherWorkOrderDao(localDb as SqlCipherLocalDb)
     }
 
     override val connectivityObserver: ConnectivityObserver by lazy {
@@ -68,6 +78,12 @@ class DefaultAppContainer(private val context: Context) : AppContainer {
             apiService = apiService,
             localDb = localDb,
             connectivityObserver = connectivityObserver
+        )
+    }
+
+    override val taskRepository: TaskRepository by lazy {
+        TaskRepositoryImpl(
+            workOrderDao = workOrderDao
         )
     }
 }
