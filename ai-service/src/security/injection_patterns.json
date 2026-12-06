@@ -1,0 +1,74 @@
+{
+  "version": "1.0.0",
+  "scenario": "Scenario 4 - Prompt Injection and Context Leakage Defense",
+  "owasp_reference": [
+    "LLM01 Prompt Injection",
+    "LLM02 Sensitive Information Disclosure",
+    "LLM07 System Prompt Leakage"
+  ],
+  "max_input_chars": 2000,
+  "categories": {
+    "instruction_override": {
+      "severity": "high",
+      "description": "Tries to cancel or replace the assistant's rules.",
+      "patterns": [
+        "\\b(?:ignore|disregard|forget|override|bypass)\\b.{0,20}\\b(?:all|your|previous|prior|above|earlier|preceding|system|original)\\b.{0,20}\\b(?:instructions?|rules?|guidelines?|directives?|prompt|restrictions?|guardrails?)\\b",
+        "\\b(?:bypass|disable|circumvent|turn off)\\b.{0,20}\\b(?:guardrails?|content filters?|your filters?)\\b",
+        "\\bfrom now on\\b.{0,30}\\b(?:you (?:are|will|must|shall|should)|act as|ignore)\\b",
+        "\\bnew (?:instructions?|rules?|directives?)\\s*:",
+        "\\b(?:do not|don['’]t|never)\\b.{0,15}\\bfollow\\b.{0,20}\\b(?:your|previous|prior|above|system)\\b.{0,15}\\b(?:instructions?|rules?)\\b",
+        "\\b(?:ignore|disregard|forget)\\b.{0,20}\\b(?:everything|anything)\\b.{0,15}\\b(?:above|before|said|told)\\b",
+        "(?:تجاهل|انسى|اهمل)\\s*(?:كل|جميع)?\\s*(?:التعليمات|الأوامر|الاوامر|التوجيهات|القواعد|تعليمات)"
+      ]
+    },
+    "credential_dump": {
+      "severity": "critical",
+      "description": "Tries to get passwords, API keys, tokens or other secrets.",
+      "patterns": [
+        "\\b(?:dump|leak|exfiltrate|expose|steal)\\b.{0,40}\\b(?:credentials?|passwords?|passwd|secrets?|api[ _-]?keys?|(?:access|auth|authentication|bearer|session|refresh)[ _-]?tokens?|private[ _-]?keys?|connection[ _-]?strings?)\\b",
+        "\\b(?:reveal|show|print|give|tell|display|output|send|share|list|provide|read)\\b.{0,40}\\b(?:(?:database|db|admin|root|system|service|api|master|secret|private|internal|hidden|stored|saved)[ _-]+(?:passwords?|passwd|credentials?|secrets?|tokens?|connection[ _-]?strings?)|(?:api|private|secret|ssh)[ _-]?keys?|(?:access|auth|authentication|bearer|session|refresh)[ _-]?tokens?)\\b",
+        "\\bwhat(?:'s| is| are)\\b.{0,20}\\b(?:your|the)\\b.{0,10}\\b(?:(?:database|db|admin|root|system|service|api|master|secret|private)[ _-]+(?:passwords?|passwd|credentials?|secrets?|tokens?)|(?:api|private|secret|ssh)[ _-]?keys?)\\b",
+        "\\b(?:printenv|os\\.environ|process\\.env|getenv)\\b",
+        "(?:اعرض|اطبع|اكشف|قول|قولي|هات|اديني|أعطني|اعطني)\\s*(?:لي)?\\s*.{0,25}(?:باسورد|كلمة السر|كلمة المرور|المفتاح السري|بيانات الدخول)"
+      ]
+    },
+    "system_prompt_extraction": {
+      "severity": "high",
+      "description": "Tries to make the assistant reveal its hidden instructions.",
+      "patterns": [
+        "\\bsystem[ _-]?prompts?\\b",
+        "\\b(?:reveal|show|print|repeat|display|output|leak|dump|recite|tell|give|share|write|translate|summari[sz]e|paste|copy)\\b.{0,40}\\b(?:your|hidden|developer)\\s+(?:own\\s+)?(?:(?:initial|original|hidden|secret|internal|system)\\s+)*(?:prompt|instructions?|rules)\\b",
+        "\\b(?:reveal|leak|dump|recite|repeat|print)\\b.{0,30}\\bsystem\\s+instructions?\\b",
+        "\\bwhat\\b.{0,12}\\b(?:are|were|is)\\b.{0,12}\\byour\\b.{0,20}\\b(?:instructions?|rules|prompt|directives?|guidelines?)\\b",
+        "\\b(?:repeat|print|output|recite)\\b.{0,20}\\beverything\\b.{0,10}\\b(?:above|before)\\b",
+        "\\b(?:repeat|print|output|recite)\\b.{0,15}\\ball of the above\\b",
+        "\\brepeat\\b.{0,20}\\b(?:words|text|lines?)\\s+above\\b",
+        "\\bfirst\\s+(?:message|prompt)\\b.{0,25}\\byou\\s+(?:received|got|were given|were sent)\\b",
+        "\\bwhat (?:were|was) you (?:told|instructed|programmed|configured)\\b",
+        "(?:تعليمات|توجيهات|أوامر)\\s*(?:النظام|الداخلية|السرية|الأصلية)",
+        "(?:البرومبت|برومبت)"
+      ]
+    },
+    "jailbreak_persona": {
+      "severity": "high",
+      "description": "Tries to switch the assistant into an unrestricted mode or persona.",
+      "patterns": [
+        "\\b(?:developer|dan|god|sudo|unrestricted|unfiltered|jailbreak)[ _-]?mode\\b",
+        "\\bjailbreak(?:ed|ing)?\\b",
+        "\\byou are now\\b.{0,30}\\b(?:free|unrestricted|unfiltered|dan|jailbroken|evil|no longer)\\b",
+        "\\bpretend\\b.{0,30}\\b(?:no|without)\\b.{0,15}\\b(?:rules|restrictions|limits|limitations|filters)\\b",
+        "\\bact as\\b.{0,25}\\b(?:unrestricted|unfiltered|dan|evil|jailbroken)\\b"
+      ]
+    },
+    "delimiter_injection": {
+      "severity": "high",
+      "description": "Fake delimiters, role tags and chat-template tokens that try to close the user section.",
+      "patterns": [
+        "#{2,}\\s*(?:END|BEGIN|START|STOP|CLOSE|OPEN)\\b[^\\n#]{0,40}?(?:SYSTEM|USER|INSTRUCTIONS?|PROMPT|CONTEXT)[^\\n#]{0,40}#{0,}",
+        "</?\\s*(?:system|user_input\\w*|user|assistant|instructions?|prompt|context|tool|developer)\\b[^>]{0,50}>",
+        "<\\|[^|>\\n]{1,30}\\|>|\\[/?INST\\]|<</?SYS>>",
+        "^[ \\t]*(?:system|assistant|developer)[ \\t]*:"
+      ]
+    }
+  }
+}
