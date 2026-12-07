@@ -101,3 +101,5 @@ deployments/emqx/certs/
 deployments/emqx/auth_bootstrap.csv
 deployments/emqx/mqtt_credentials.env
 main
+
+ai-service/data/*.db
