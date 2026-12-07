@@ -1,5 +1,6 @@
 from ..database import Base
 from .asset import Asset, AssetStatus, AssetType
+from .audit_log import AuditLog
 from .location import Location
 from .qa_log import QALog
 from .role import Permission, Role, role_permissions
@@ -21,6 +22,7 @@ __all__ = [
     "Asset",
     "AssetType",
     "AssetStatus",
+    "AuditLog",
     "WorkOrder",
     "WorkOrderPriority",
     "WorkOrderStatus",
