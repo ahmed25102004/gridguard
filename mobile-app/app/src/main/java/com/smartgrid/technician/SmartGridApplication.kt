@@ -4,6 +4,7 @@ import android.app.Application
 import com.smartgrid.technician.core.di.AppContainer
 import com.smartgrid.technician.core.di.DefaultAppContainer
 import com.smartgrid.technician.features.assets.data.BaselineAssets
+import com.smartgrid.technician.features.assistant.data.BaselineManualExcerpts
 import com.smartgrid.technician.features.tasks.data.BaselineWorkOrders
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +28,7 @@ class SmartGridApplication : Application() {
                 container.localDb
                 container.assetRepository.seedInitialAssetsIfEmpty(BaselineAssets.initialList)
                 container.taskRepository.seedInitialWorkOrdersIfEmpty(BaselineWorkOrders.initialList)
+                container.assistantRepository.seedManualExcerptsIfEmpty(BaselineManualExcerpts.initialList)
             } catch (_: Exception) {}
         }
     }
