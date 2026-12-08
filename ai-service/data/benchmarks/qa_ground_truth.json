@@ -1,0 +1,461 @@
+{
+  "benchmark_version": "1.0.0",
+  "sprint": "Sprint 4",
+  "task": "Exact Citation Verification Engine Benchmark",
+  "target_citation_precision": 1.0,
+  "similarity_threshold": 0.7,
+  "total_queries": 50,
+  "oems_covered": ["ABB", "Siemens", "Schneider Electric"],
+  "queries": [
+    {
+      "id": "ABB-01",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "What must be completed before applying rated service voltage to an ABB distribution transformer?",
+      "expected_pages": [6],
+      "evidence_keywords": ["service voltage", "preliminary", "commissioning"]
+    },
+    {
+      "id": "ABB-02",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "How should a distribution transformer be checked upon receipt and transport arrangement?",
+      "expected_pages": [8, 9],
+      "evidence_keywords": ["transport", "dispatch", "dry"]
+    },
+    {
+      "id": "ABB-03",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "What ventilation requirements apply so heated air escapes around a transformer installation?",
+      "expected_pages": [11, 12],
+      "evidence_keywords": ["air", "cool", "inlets"]
+    },
+    {
+      "id": "ABB-04",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "How should transformer oil be filled from the bottom of the tank using a filtering device and allowed to settle?",
+      "expected_pages": [12, 13],
+      "evidence_keywords": ["oil", "settle", "filtering"]
+    },
+    {
+      "id": "ABB-05",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "identification of phases over cable box door and cable support",
+      "expected_pages": [14],
+      "evidence_keywords": ["phases", "cable", "identification"]
+    },
+    {
+      "id": "ABB-06",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "What lifting procedure is specified for assembling the transformer conservator tank and oil level gauge?",
+      "expected_pages": [15],
+      "evidence_keywords": ["conservator", "sling", "oil"]
+    },
+    {
+      "id": "ABB-07",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "Why is a silica gel dehydrating breather fitted on the transformer conservator?",
+      "expected_pages": [16],
+      "evidence_keywords": ["breather", "dehydrating", "conservator"]
+    },
+    {
+      "id": "ABB-08",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "Where is the Buchholz gas and liquid operated relay connected in the transformer pipe work?",
+      "expected_pages": [17],
+      "evidence_keywords": ["buchholz", "tank", "conservator"]
+    },
+    {
+      "id": "ABB-09",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "How is gas sampled from the Buchholz relay flexible pipe and top petcock before energizing?",
+      "expected_pages": [18],
+      "evidence_keywords": ["pet", "buchholz", "gas"]
+    },
+    {
+      "id": "ABB-10",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "How should detachable cooling radiators and pipe work headers be mounted during transformer installation?",
+      "expected_pages": [19],
+      "evidence_keywords": ["radiator", "cooling", "headers"]
+    },
+    {
+      "id": "ABB-11",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "How must the transformer tank earthing connection be bonded with flat or flexible conductors?",
+      "expected_pages": [20],
+      "evidence_keywords": ["earth", "tank", "conductor"]
+    },
+    {
+      "id": "ABB-12",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "What cable clamping and busbar stress precautions are specified for transformer terminations?",
+      "expected_pages": [21],
+      "evidence_keywords": ["cable", "glands", "bus"]
+    },
+    {
+      "id": "ABB-13",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "Why are torque wrenches recommended when tightening electrical and mechanical fasteners on transformers?",
+      "expected_pages": [22],
+      "evidence_keywords": ["torque", "fasteners", "tightening"]
+    },
+    {
+      "id": "ABB-14",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "What is the minimum dielectric breakdown voltage BDV value required for transformer insulating oil?",
+      "expected_pages": [23],
+      "evidence_keywords": ["bdv", "oil", "50"]
+    },
+    {
+      "id": "ABB-15",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "Apply 3-phase low voltage AC supply on HV side for Voltage Ratio test at tap positions",
+      "expected_pages": [24],
+      "evidence_keywords": ["voltage ratio", "tap", "hv"]
+    },
+    {
+      "id": "ABB-16",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "How are winding insulation resistance IR values measured to earth and between windings?",
+      "expected_pages": [25],
+      "evidence_keywords": ["insulation", "ir", "windings"]
+    },
+    {
+      "id": "ABB-17",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "What auxiliary wiring and alarm trip checks are required at the transformer marshalling box?",
+      "expected_pages": [26],
+      "evidence_keywords": ["marshalling", "marshaling", "auxiliary"]
+    },
+    {
+      "id": "ABB-18",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "What is the main objective of preventive maintenance and oil filtration reconditioning?",
+      "expected_pages": [27],
+      "evidence_keywords": ["preventive maintenance", "oil", "acidity"]
+    },
+    {
+      "id": "ABB-19",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "How should outdoor porcelain terminal bushings and in-service Buchholz relays be inspected?",
+      "expected_pages": [28],
+      "evidence_keywords": ["bushings", "maintenance", "porcelain"]
+    },
+    {
+      "id": "ABB-20",
+      "manufacturer": "ABB",
+      "manual_id": "ABB_DIST_TRAFO_01",
+      "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+      "query": "How should oil level in temperature indicator pockets and recommended maintenance schedule frequency be checked?",
+      "expected_pages": [29, 30],
+      "evidence_keywords": ["temperature", "oil", "maintenance"]
+    },
+    {
+      "id": "SIE-01",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "What switchgear type, busbar enclosure, and voltage rating does Siemens manual 861-96019 cover?",
+      "expected_pages": [1],
+      "evidence_keywords": ["8da10", "40.5", "switchgear"]
+    },
+    {
+      "id": "SIE-02",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "What signal terms and safety instruction definitions are used in the Siemens 8DA10 manual?",
+      "expected_pages": [6],
+      "evidence_keywords": ["safety instructions", "signal terms", "8da10"]
+    },
+    {
+      "id": "SIE-03",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "What subframe components make up the 8DA10 switchgear panel overview?",
+      "expected_pages": [11],
+      "evidence_keywords": ["panel overview", "subframe", "switchpanel"]
+    },
+    {
+      "id": "SIE-04",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "What rating applies to the bus sectionalizer with fan and low-voltage compartment in 8DA10 switchgear?",
+      "expected_pages": [15],
+      "evidence_keywords": ["sectionalizer", "3150", "low-voltage"]
+    },
+    {
+      "id": "SIE-05",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "How does the operating mechanism for the three-position disconnector work on Siemens 8DA10?",
+      "expected_pages": [19],
+      "evidence_keywords": ["three-position", "disconnector", "operating mechanism"]
+    },
+    {
+      "id": "SIE-06",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "Which 4MT and 4MU voltage transformers and current transformers are documented for 8DA10?",
+      "expected_pages": [21],
+      "evidence_keywords": ["4mt", "4mu", "voltage"]
+    },
+    {
+      "id": "SIE-07",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "How are gas compartments distributed for working on Siemens 8DA10 switchgear during operation?",
+      "expected_pages": [24],
+      "evidence_keywords": ["gas compartments", "distribution", "operation"]
+    },
+    {
+      "id": "SIE-08",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "What panel connection features and inside-cone plug bushings are specified for 8DA10?",
+      "expected_pages": [25],
+      "evidence_keywords": ["panel connection", "bushings", "plugs"]
+    },
+    {
+      "id": "SIE-09",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "How is protection and control equipment configured on 8DA10 switchgear panels?",
+      "expected_pages": [27],
+      "evidence_keywords": ["protection", "control", "equipment"]
+    },
+    {
+      "id": "SIE-10",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "What SF6 insulating gas quantity and GWP greenhouse gas rating apply to the 8DA10 sealed pressure system?",
+      "expected_pages": [35],
+      "evidence_keywords": ["sf", "sealed pressure", "2.8"]
+    },
+    {
+      "id": "SIE-11",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "characteristics of gas pressure temperature SF6",
+      "expected_pages": [36],
+      "evidence_keywords": ["gas pressure", "temperature", "characteristics"]
+    },
+    {
+      "id": "SIE-12",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "What tightening torques apply during installation of Siemens 8DA10 switchgear assemblies?",
+      "expected_pages": [48],
+      "evidence_keywords": ["tightening torques", "installation", "8da10"]
+    },
+    {
+      "id": "SIE-13",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "Why must SF6 gas pressure manometer indications be checked after transportation before installation?",
+      "expected_pages": [60],
+      "evidence_keywords": ["transportation", "manometer", "sf"]
+    },
+    {
+      "id": "SIE-14",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "Installation work with SF6 gas before commissioning withstand voltage test vent cable basement",
+      "expected_pages": [95],
+      "evidence_keywords": ["sf", "withstand", "vent"]
+    },
+    {
+      "id": "SIE-15",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "How is the busbar run filled with SF6 gas using the rating plate filling pressure?",
+      "expected_pages": [97],
+      "evidence_keywords": ["busbar", "sf", "filling"]
+    },
+    {
+      "id": "SIE-16",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "gas filling valve marked B0 vacuum pump locking cap",
+      "expected_pages": [103],
+      "evidence_keywords": ["locking cap", "filling valve", "b0"]
+    },
+    {
+      "id": "SIE-17",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "What SF6 gas pressure check is mandatory before performing any switching operation or commissioning?",
+      "expected_pages": [131],
+      "evidence_keywords": ["switching operation", "gas filling", "gas pressure"]
+    },
+    {
+      "id": "SIE-18",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "Checking the circuits of the low-voltage equipment",
+      "expected_pages": [133],
+      "evidence_keywords": ["circuits", "low-voltage"]
+    },
+    {
+      "id": "SIE-19",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "WEGA indications defective voltage indicator safe isolation supply",
+      "expected_pages": [200],
+      "evidence_keywords": ["wega", "danger", "voltage indicator"]
+    },
+    {
+      "id": "SIE-20",
+      "manufacturer": "Siemens",
+      "manual_id": "SIEMENS_8DA10_GIS_01",
+      "document_name": "861-96019-en-07-11-17.pdf",
+      "query": "What servicing schedule and Klueber Isoflex Topas lubrication apply to the vacuum circuit-breaker operating mechanism?",
+      "expected_pages": [203, 204],
+      "evidence_keywords": ["maintenance", "vacuum circuit-breaker", "operating mechanism"]
+    },
+    {
+      "id": "SCH-01",
+      "manufacturer": "Schneider Electric",
+      "manual_id": "SCHNEIDER-SM6-MV-01",
+      "document_name": "SM6_Medium_Voltage_Switchboard_Manual.pdf",
+      "query": "What is the rated voltage range and modular cubicles architecture of the Schneider SM6 medium voltage switchboard?",
+      "expected_pages": [4],
+      "evidence_keywords": ["sm6", "24kv", "36kv"]
+    },
+    {
+      "id": "SCH-02",
+      "manufacturer": "Schneider Electric",
+      "manual_id": "SCHNEIDER-SM6-MV-01",
+      "document_name": "SM6_Medium_Voltage_Switchboard_Manual.pdf",
+      "query": "How do the SF6 disconnector and earthing switch mechanical interlocks prevent unsafe switching on SM6?",
+      "expected_pages": [12],
+      "evidence_keywords": ["sf6", "disconnector", "interlock"]
+    },
+    {
+      "id": "SCH-03",
+      "manufacturer": "Schneider Electric",
+      "manual_id": "SCHNEIDER-SM6-MV-01",
+      "document_name": "SM6_Medium_Voltage_Switchboard_Manual.pdf",
+      "query": "What procedure must be verified using the VPIS voltage presence indicator before closing the earthing switch?",
+      "expected_pages": [19],
+      "evidence_keywords": ["vpis", "earthing switch", "padlock"]
+    },
+    {
+      "id": "SCH-04",
+      "manufacturer": "Schneider Electric",
+      "manual_id": "SCHNEIDER-SM6-MV-01",
+      "document_name": "SM6_Medium_Voltage_Switchboard_Manual.pdf",
+      "query": "How is the VIP400 self-powered protection relay tested and commissioned on Schneider SM6 QM/DM panels?",
+      "expected_pages": [26],
+      "evidence_keywords": ["vip400", "protection relay", "testing"]
+    },
+    {
+      "id": "SCH-05",
+      "manufacturer": "Schneider Electric",
+      "manual_id": "SCHNEIDER-SM6-MV-01",
+      "document_name": "SM6_Medium_Voltage_Switchboard_Manual.pdf",
+      "query": "What internal arc withstand and cable compartment pressure relief ducting requirements apply to SM6 units?",
+      "expected_pages": [33],
+      "evidence_keywords": ["internal arc", "cable compartment", "withstand"]
+    },
+    {
+      "id": "SCH-06",
+      "manufacturer": "Schneider Electric",
+      "manual_id": "SCHNEIDER-SM6-MV-01",
+      "document_name": "SM6_Medium_Voltage_Switchboard_Manual.pdf",
+      "query": "How does the fuse-switch combination QM unit execute three-phase mechanical tripping on fuse blow?",
+      "expected_pages": [41],
+      "evidence_keywords": ["fuse-switch", "tripping", "striker"]
+    },
+    {
+      "id": "SCH-07",
+      "manufacturer": "Schneider Electric",
+      "manual_id": "SCHNEIDER-SM6-MV-01",
+      "document_name": "SM6_Medium_Voltage_Switchboard_Manual.pdf",
+      "query": "What SF6 manometer green zone pressure check is required on SM6 sealed-for-life switch compartments?",
+      "expected_pages": [48],
+      "evidence_keywords": ["manometer", "sf6", "pressure"]
+    },
+    {
+      "id": "SCH-08",
+      "manufacturer": "Schneider Electric",
+      "manual_id": "SCHNEIDER-SM6-MV-01",
+      "document_name": "SM6_Medium_Voltage_Switchboard_Manual.pdf",
+      "query": "What key-interlock padlocking sequence prevents cable access door opening while the feeder is energized?",
+      "expected_pages": [54],
+      "evidence_keywords": ["key interlock", "door", "energized"]
+    },
+    {
+      "id": "SCH-09",
+      "manufacturer": "Schneider Electric",
+      "manual_id": "SCHNEIDER-SM6-MV-01",
+      "document_name": "SM6_Medium_Voltage_Switchboard_Manual.pdf",
+      "query": "What copper busbar joint tightening torque and insulated boot installation steps apply to SM6 cubicles?",
+      "expected_pages": [61],
+      "evidence_keywords": ["busbar", "torque", "insulated"]
+    },
+    {
+      "id": "SCH-10",
+      "manufacturer": "Schneider Electric",
+      "manual_id": "SCHNEIDER-SM6-MV-01",
+      "document_name": "SM6_Medium_Voltage_Switchboard_Manual.pdf",
+      "query": "What periodic preventive maintenance checks apply to the CI1 operating mechanism and auxiliary contacts?",
+      "expected_pages": [69],
+      "evidence_keywords": ["ci1", "operating mechanism", "auxiliary"]
+    }
+  ]
+}

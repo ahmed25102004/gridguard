@@ -8,7 +8,8 @@ from geoalchemy2.elements import WKTElement
 from ..models.asset import Asset, AssetStatus, AssetType
 from ..models.location import Location
 from ..models.substation import Feeder, Substation
-from ..schemas.asset import AssetCreate, AssetUpdate
+from ..models.work_order import WorkOrder
+from ..schemas.asset import AssetCreate, AssetSummaryResponse, AssetUpdate
 
 
 def _haversine_distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -119,10 +120,27 @@ class AssetService:
         return asset
 
     @staticmethod
+    def _technician_assigned_asset_filter(technician_user_id: int):
+        """Restricts asset visibility to assets linked to Work Orders assigned to the Technician."""
+        assigned_asset_ids = select(WorkOrder.asset_id).where(
+            WorkOrder.assigned_to_id == technician_user_id,
+            WorkOrder.asset_id.isnot(None),
+        )
+        assigned_equipment_codes = select(WorkOrder.equipment_id).where(
+            WorkOrder.assigned_to_id == technician_user_id,
+            WorkOrder.equipment_id.isnot(None),
+        )
+        return or_(
+            Asset.id.in_(assigned_asset_ids),
+            Asset.asset_id.in_(assigned_equipment_codes),
+        )
+
+    @staticmethod
     def get_asset_by_id(
         db: Session,
         asset_id: int,
         scoped_substation_id: Optional[int] = None,
+        technician_user_id: Optional[int] = None,
     ) -> Asset:
         """Retrieves single asset by database PK with eager relationship prefetching."""
         stmt = (
@@ -148,7 +166,54 @@ class AssetService:
                 detail="Tenant violation: Access to assets outside assigned substation region is denied.",
             )
 
+        if technician_user_id is not None:
+            has_assigned = db.execute(
+                select(WorkOrder.id).where(
+                    WorkOrder.assigned_to_id == technician_user_id,
+                    or_(
+                        WorkOrder.asset_id == asset.id,
+                        WorkOrder.equipment_id == asset.asset_id,
+                    ),
+                )
+            ).first()
+            if not has_assigned:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access forbidden: Technicians may only inspect assets for their assigned work orders.",
+                )
+
         return asset
+
+    @staticmethod
+    def get_asset_summary(
+        db: Session,
+        substation_id: Optional[int] = None,
+        scoped_substation_id: Optional[int] = None,
+        technician_user_id: Optional[int] = None,
+    ) -> AssetSummaryResponse:
+        """Computes exact DB-level status breakdown respecting tenant & technician boundaries."""
+        effective_substation_id = (
+            scoped_substation_id if scoped_substation_id is not None else substation_id
+        )
+        filters = []
+        if effective_substation_id is not None:
+            filters.append(Asset.substation_id == effective_substation_id)
+        if technician_user_id is not None:
+            filters.append(AssetService._technician_assigned_asset_filter(technician_user_id))
+
+        stmt = select(Asset.status, func.count(Asset.id)).group_by(Asset.status)
+        if filters:
+            stmt = stmt.where(*filters)
+
+        counts_by_status = {row[0]: int(row[1]) for row in db.execute(stmt).all()}
+        total = sum(counts_by_status.values())
+        return AssetSummaryResponse(
+            total=total,
+            active=counts_by_status.get(AssetStatus.ACTIVE.value, 0),
+            maintenance=counts_by_status.get(AssetStatus.MAINTENANCE.value, 0),
+            fault=counts_by_status.get(AssetStatus.FAULT.value, 0),
+            decommissioned=counts_by_status.get(AssetStatus.DECOMMISSIONED.value, 0),
+        )
 
     @staticmethod
     def list_assets(
@@ -160,6 +225,7 @@ class AssetService:
         asset_type: Optional[str] = None,
         substation_id: Optional[int] = None,
         scoped_substation_id: Optional[int] = None,
+        technician_user_id: Optional[int] = None,
     ) -> Tuple[List[Asset], int]:
         """
         Retrieves paginated, filtered electrical assets for the dashboard table.
@@ -172,6 +238,8 @@ class AssetService:
         filters = []
         if effective_substation_id is not None:
             filters.append(Asset.substation_id == effective_substation_id)
+        if technician_user_id is not None:
+            filters.append(AssetService._technician_assigned_asset_filter(technician_user_id))
 
         if status_filter:
             filters.append(Asset.status == status_filter)
@@ -294,6 +362,7 @@ class AssetService:
         asset_type: Optional[str] = None,
         substation_id: Optional[int] = None,
         scoped_substation_id: Optional[int] = None,
+        technician_user_id: Optional[int] = None,
     ) -> List[Tuple[Asset, float]]:
         """
         Executes PostGIS spatial radius query to retrieve grid assets within zone radius.
@@ -315,6 +384,8 @@ class AssetService:
 
         if effective_substation_id is not None:
             stmt = stmt.where(Asset.substation_id == effective_substation_id)
+        if technician_user_id is not None:
+            stmt = stmt.where(AssetService._technician_assigned_asset_filter(technician_user_id))
 
         if asset_type:
             stmt = stmt.where(Asset.asset_type == asset_type)

@@ -2,7 +2,16 @@
 
 import React, { createContext, useContext, useState, useEffect } from "react";
 
-export type NavTab = "inventory" | "gis" | "scada" | "manuals" | "audit";
+export type NavTab =
+  | "overview"
+  | "substations"
+  | "inventory"
+  | "work-orders"
+  | "audit"
+  | "qa-logs"
+  | "gis"
+  | "scada"
+  | "manuals";
 
 interface DashboardContextType {
   sidebarOpen: boolean;
@@ -12,6 +21,8 @@ interface DashboardContextType {
   toggleTheme: () => void;
   activeTab: NavTab;
   setActiveTab: (tab: NavTab) => void;
+  selectedSubstationId: number | undefined;
+  setSelectedSubstationId: (id: number | undefined) => void;
   searchQuery: string;
   setSearchQuery: (q: string) => void;
   assistantOpen: boolean;
@@ -31,14 +42,38 @@ interface DashboardContextType {
     assetId?: number;
   }) => void;
   clearAssistantContext: () => void;
+  workOrderCreateNonce: number;
+  workOrderPreselectEquipmentId: string | null;
+  requestCreateWorkOrder: (equipmentId?: string) => void;
+  clearWorkOrderRequest: () => void;
+  activeWorkOrderTitle: string | null;
+  setActiveWorkOrderTitle: (title: string | null) => void;
+  workOrderNoteDraft: { nonce: number; text: string } | null;
+  insertNoteIntoWorkOrder: (text: string) => void;
 }
 
 const DashboardContext = createContext<DashboardContextType | undefined>(undefined);
 
+const VALID_TABS: ReadonlySet<NavTab> = new Set<NavTab>([
+  "overview",
+  "substations",
+  "inventory",
+  "work-orders",
+  "audit",
+  "qa-logs",
+  "gis",
+  "scada",
+  "manuals",
+]);
+
 export function DashboardProvider({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [theme, setTheme] = useState<"dark" | "light">("light");
-  const [activeTab, setActiveTab] = useState<NavTab>("inventory");
+  const [activeTab, setActiveTabState] = useState<NavTab>("overview");
+  const [selectedSubstationId, setSelectedSubstationIdState] = useState<
+    number | undefined
+  >(undefined);
+  const [urlHydrated, setUrlHydrated] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [assistantAssetId, setAssistantAssetId] = useState<number | undefined>(
@@ -47,6 +82,42 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
   const [assistantContextLabel, setAssistantContextLabel] = useState<string | null>(null);
   const [assistantContextQuery, setAssistantContextQuery] = useState<string | null>(null);
   const [pendingAssistantQuery, setPendingAssistantQuery] = useState<string | null>(null);
+  const [workOrderCreateNonce, setWorkOrderCreateNonce] = useState(0);
+  const [workOrderPreselectEquipmentId, setWorkOrderPreselectEquipmentId] = useState<
+    string | null
+  >(null);
+  const [activeWorkOrderTitle, setActiveWorkOrderTitle] = useState<string | null>(
+    null
+  );
+  const [workOrderNoteDraft, setWorkOrderNoteDraft] = useState<{
+    nonce: number;
+    text: string;
+  } | null>(null);
+
+  const setActiveTab = (tab: NavTab) => {
+    setActiveTabState(tab);
+  };
+
+  const setSelectedSubstationId = (id: number | undefined) => {
+    setSelectedSubstationIdState(id);
+  };
+
+  const insertNoteIntoWorkOrder = (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    setWorkOrderNoteDraft({ nonce: Date.now(), text: clean });
+    setAssistantOpen(false);
+  };
+
+  const requestCreateWorkOrder = (equipmentId?: string) => {
+    setWorkOrderPreselectEquipmentId(equipmentId ?? null);
+    setWorkOrderCreateNonce((n) => n + 1);
+    setActiveTab("work-orders");
+  };
+
+  const clearWorkOrderRequest = () => {
+    setWorkOrderPreselectEquipmentId(null);
+  };
 
   const openAssistantWithContext = ({
     label,
@@ -79,15 +150,59 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     setAssistantContextQuery(contextQuery);
   };
 
-  // Unified SmartGrid Light/Electric-Blue canvas + auto-collapse sidebar under 1024px
   useEffect(() => {
     setTheme("light");
     localStorage.setItem("gridguard_theme", "light");
     document.documentElement.classList.remove("dark");
-    if (typeof window !== "undefined" && window.innerWidth >= 1024) {
-      setSidebarOpen(true);
+    if (typeof window !== "undefined") {
+      if (window.innerWidth >= 1024) {
+        setSidebarOpen(true);
+      }
+      const applyFromUrl = () => {
+        const params = new URLSearchParams(window.location.search);
+        const tabParam = params.get("tab") as NavTab | null;
+        if (tabParam && VALID_TABS.has(tabParam)) {
+          setActiveTabState(tabParam);
+        }
+        const subParam = params.get("substation");
+        if (subParam && /^\d+$/.test(subParam)) {
+          setSelectedSubstationIdState(Number(subParam));
+        }
+      };
+      applyFromUrl();
+      setUrlHydrated(true);
+      window.addEventListener("popstate", applyFromUrl);
+      return () => window.removeEventListener("popstate", applyFromUrl);
     }
+    setUrlHydrated(true);
   }, []);
+
+  useEffect(() => {
+    if (!urlHydrated || typeof window === "undefined") return;
+    if (
+      window.location.pathname !== "/assets" &&
+      window.location.pathname !== "/dashboard"
+    ) {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    if (activeTab && activeTab !== "overview") {
+      params.set("tab", activeTab);
+    } else {
+      params.delete("tab");
+    }
+    if (selectedSubstationId !== undefined) {
+      params.set("substation", String(selectedSubstationId));
+    } else {
+      params.delete("substation");
+    }
+    const qs = params.toString();
+    const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (nextUrl !== currentUrl) {
+      window.history.replaceState(null, "", nextUrl);
+    }
+  }, [activeTab, selectedSubstationId, urlHydrated]);
 
   const toggleSidebar = () => setSidebarOpen((prev) => !prev);
   const toggleAssistant = () => setAssistantOpen((prev) => !prev);
@@ -97,7 +212,6 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     document.documentElement.classList.remove("dark");
   };
 
-  // Keyboard shortcut listener for Ctrl+K / Cmd+K
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "k") {
@@ -122,6 +236,8 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         toggleTheme,
         activeTab,
         setActiveTab,
+        selectedSubstationId,
+        setSelectedSubstationId,
         searchQuery,
         setSearchQuery,
         assistantOpen,
@@ -136,6 +252,14 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         setPendingAssistantQuery,
         openAssistantWithContext,
         clearAssistantContext,
+        workOrderCreateNonce,
+        workOrderPreselectEquipmentId,
+        requestCreateWorkOrder,
+        clearWorkOrderRequest,
+        activeWorkOrderTitle,
+        setActiveWorkOrderTitle,
+        workOrderNoteDraft,
+        insertNoteIntoWorkOrder,
       }}
     >
       {children}

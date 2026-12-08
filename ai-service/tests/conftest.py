@@ -3,6 +3,8 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 # Add 'ai-service' directory to sys.path so 'src' can be imported cleanly
 AI_SERVICE_DIR = Path(__file__).resolve().parent.parent
 if str(AI_SERVICE_DIR) not in sys.path:
@@ -24,3 +26,11 @@ if "ai_service" not in sys.modules:
             sys.modules[f"ai_service.src.{sub}"] = m
         except Exception:
             pass
+
+
+@pytest.fixture(autouse=True)
+def _disable_live_llm_in_tests(monkeypatch):
+    """Keep automated tests deterministic and offline even when .env defines GEMINI_API_KEY."""
+    from src.config import settings
+
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", None)

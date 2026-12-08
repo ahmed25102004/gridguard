@@ -1,24 +1,41 @@
-from typing import List, Optional
-from fastapi import APIRouter, Depends, Query, status
+from typing import Any, Dict, List, Optional
+from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..helpers.auth import get_current_user
+from ..models.asset import Asset
 from ..models.user import User
 from ..schemas.asset import (
     AssetCreate,
     AssetListResponse,
     AssetResponse,
+    AssetSummaryResponse,
     AssetUpdate,
     LocationResponse,
     SpatialRadiusFilter,
 )
 from ..services.asset_service import AssetService
+from ..services.audit_service import extract_client_ip, record_audit_event
 
 router = APIRouter(
     prefix="/assets",
     tags=["Grid Asset Inventory"],
 )
+
+
+def _asset_snapshot(asset: Asset) -> Dict[str, Any]:
+    return {
+        "asset_id": asset.asset_id,
+        "name": asset.name,
+        "asset_type": asset.asset_type,
+        "manufacturer": asset.manufacturer,
+        "status": asset.status,
+        "health_score": asset.health_score,
+        "capacity_kva": asset.capacity_kva,
+        "voltage_rating_kv": asset.voltage_rating_kv,
+        "substation_id": asset.substation_id,
+    }
 
 
 def _get_user_substation_scope(user: User) -> Optional[int]:
@@ -38,6 +55,55 @@ def _get_user_substation_scope(user: User) -> Optional[int]:
     return None
 
 
+def _get_technician_asset_scope(user: User) -> Optional[int]:
+    """
+    Technicians without a fixed substation_id are scoped exclusively to assets
+    referenced by Work Orders assigned to them.
+    """
+    role_name = getattr(user.role, "name", None)
+    if role_name == "Technician" and getattr(user, "substation_id", None) is None:
+        return user.id
+    return None
+
+
+def _require_asset_write_role(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Restrict asset creation/updates to Admin or Engineer roles (and legacy Operator role)."""
+    role_name = getattr(current_user.role, "name", None)
+    perm_names = {
+        p.name for p in (getattr(current_user.role, "permissions", None) or [])
+    }
+    if (
+        not current_user.is_active
+        or (
+            role_name not in {"Admin", "SuperAdmin", "Engineer", "Operator"}
+            and "assets:write" not in perm_names
+            and "substations:write" not in perm_names
+        )
+    ):
+        from fastapi import HTTPException
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: Modifying electrical assets requires Engineer or Admin privileges.",
+        )
+    return current_user
+
+
+def _require_asset_delete_role(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Strictly restrict destructive asset deletion to Administrators."""
+    role_name = getattr(current_user.role, "name", None)
+    if not current_user.is_active or role_name not in {"Admin", "SuperAdmin"}:
+        from fastapi import HTTPException
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: Deleting assets is restricted to Administrators.",
+        )
+    return current_user
+
+
 @router.post(
     "",
     response_model=AssetResponse,
@@ -46,8 +112,9 @@ def _get_user_substation_scope(user: User) -> Optional[int]:
 )
 def create_asset(
     asset_in: AssetCreate,
+    request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_asset_write_role),
 ):
     """
     Creates a new electrical asset (Transformer, Switch, Cable, Meter, Pole).
@@ -55,6 +122,16 @@ def create_asset(
     """
     scope = _get_user_substation_scope(current_user)
     asset = AssetService.create_asset(db, asset_in, scoped_substation_id=scope)
+    record_audit_event(
+        db,
+        user_id=current_user.id,
+        action_type="ASSET_CREATE",
+        asset_id=asset.id,
+        substation_id=asset.substation_id,
+        ip_address=extract_client_ip(request),
+        after_values=_asset_snapshot(asset),
+        details=f"Created asset {asset.asset_id} ({asset.name})",
+    )
     return asset
 
 
@@ -79,6 +156,7 @@ def list_assets(
     Optimized for smooth rendering of 500+ records in the Next.js asset data table.
     """
     scope = _get_user_substation_scope(current_user)
+    tech_asset_scope = _get_technician_asset_scope(current_user)
     skip = (page - 1) * limit
     items, total = AssetService.list_assets(
         db=db,
@@ -89,12 +167,33 @@ def list_assets(
         asset_type=asset_type,
         substation_id=substation_id,
         scoped_substation_id=scope,
+        technician_user_id=tech_asset_scope,
     )
     return AssetListResponse(
         total=total,
         page=page,
         limit=limit,
         items=items,
+    )
+
+
+@router.get(
+    "/summary",
+    response_model=AssetSummaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Aggregate asset status KPI summary",
+)
+def get_assets_summary(
+    substation_id: Optional[int] = Query(None, description="Filter by specific substation ID"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Returns exact DB-aggregated asset counts per operational status within user scope."""
+    return AssetService.get_asset_summary(
+        db=db,
+        substation_id=substation_id,
+        scoped_substation_id=_get_user_substation_scope(current_user),
+        technician_user_id=_get_technician_asset_scope(current_user),
     )
 
 
@@ -125,6 +224,7 @@ def get_assets_in_radius(
         asset_type=asset_type,
         substation_id=substation_id,
         scoped_substation_id=scope,
+        technician_user_id=_get_technician_asset_scope(current_user),
     )
 
     return [
@@ -149,7 +249,13 @@ def get_asset(
 ):
     """Retrieves full specification, status, and spatial coordinates of an asset."""
     scope = _get_user_substation_scope(current_user)
-    asset = AssetService.get_asset_by_id(db, id, scoped_substation_id=scope)
+    tech_asset_scope = _get_technician_asset_scope(current_user)
+    asset = AssetService.get_asset_by_id(
+        db,
+        id,
+        scoped_substation_id=scope,
+        technician_user_id=tech_asset_scope,
+    )
     return asset
 
 
@@ -162,12 +268,26 @@ def get_asset(
 def update_asset(
     id: int,
     asset_in: AssetUpdate,
+    request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_asset_write_role),
 ):
     """Updates operational state, capacity ratings, or spatial location of an asset."""
     scope = _get_user_substation_scope(current_user)
+    existing = AssetService.get_asset_by_id(db, id, scoped_substation_id=scope)
+    before_snap = _asset_snapshot(existing)
     asset = AssetService.update_asset(db, id, asset_in, scoped_substation_id=scope)
+    record_audit_event(
+        db,
+        user_id=current_user.id,
+        action_type="ASSET_UPDATE",
+        asset_id=asset.id,
+        substation_id=asset.substation_id,
+        ip_address=extract_client_ip(request),
+        before_values=before_snap,
+        after_values=_asset_snapshot(asset),
+        details=f"Updated asset {asset.asset_id}",
+    )
     return asset
 
 
@@ -178,10 +298,25 @@ def update_asset(
 )
 def delete_asset(
     id: int,
+    request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_asset_delete_role),
 ):
     """Removes asset record while validating regional security clearance."""
     scope = _get_user_substation_scope(current_user)
+    existing = AssetService.get_asset_by_id(db, id, scoped_substation_id=scope)
+    before_snap = _asset_snapshot(existing)
+    sub_id = existing.substation_id
+    asset_code = existing.asset_id
     AssetService.delete_asset(db, id, scoped_substation_id=scope)
+    record_audit_event(
+        db,
+        user_id=current_user.id,
+        action_type="ASSET_DELETE",
+        asset_id=None,
+        substation_id=sub_id,
+        ip_address=extract_client_ip(request),
+        before_values=before_snap,
+        details=f"Deleted asset {asset_code} (id={id})",
+    )
     return {"message": f"Asset with ID {id} successfully deleted."}

@@ -61,6 +61,11 @@ class AssistantQueryRequest(BaseModel):
         ge=1,
         description="Optional internal asset primary key ID for context enrichment and audit logging",
     )
+    session_id: Optional[int] = Field(
+        default=None,
+        ge=1,
+        description="Optional existing chat session ID; if omitted a new session is created automatically",
+    )
     manual_id: Optional[str] = Field(default=None, max_length=120)
     manufacturer: Optional[str] = Field(default=None, max_length=100)
     asset_type: Optional[str] = Field(default=None, max_length=80)
@@ -111,6 +116,8 @@ class CitationBadgeData(BaseModel):
     asset_type: str = Field(default="Equipment", description="Substation equipment class")
     page_num: int = Field(..., ge=1, description="Exact 1-indexed cited page number")
     similarity_score: float = Field(default=0.0, ge=0.0, le=1.0)
+    relevance_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    verified: bool = Field(default=True)
     excerpt: str = Field(default="", description="Grounded excerpt text from the cited page")
     images: List[str] = Field(default_factory=list)
 
@@ -121,10 +128,14 @@ class AssistantQueryResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     log_id: int
+    session_id: Optional[int] = None
+    session_title: Optional[str] = None
     query: str
     answer: str
     citations: List[CitationBadgeData] = Field(default_factory=list)
     is_grounded: bool
+    verification_status: str = Field(default="Verified Manual Answer")
+    status_reason: Optional[str] = None
     max_similarity: float = 0.0
     asset_id: Optional[int] = None
     latency_ms: float
@@ -138,11 +149,103 @@ class QALogResponse(BaseModel):
 
     id: int
     user_id: int
+    session_id: Optional[int] = None
     asset_id: Optional[int] = None
     query: str
     ai_response: str
     citations: List[CitationBadgeData] = Field(default_factory=list)
     is_grounded: bool
+    verification_status: str = Field(default="Verified Manual Answer")
+    status_reason: Optional[str] = None
     max_similarity: float
     latency_ms: Optional[float] = None
     timestamp: datetime
+
+
+def sanitize_session_title(raw_title: Optional[str]) -> Optional[str]:
+    """Sanitize optional/editable chat session titles."""
+    if raw_title is None:
+        return None
+    cleaned = _CONTROL_CHARS_RE.sub(" ", str(raw_title))
+    cleaned = _SCRIPT_BLOCK_RE.sub(" ", cleaned)
+    cleaned = _HTML_TAG_RE.sub(" ", cleaned)
+    cleaned = html.unescape(cleaned)
+    cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
+    if not cleaned:
+        return None
+    return cleaned[:160].rstrip()
+
+
+class ChatSessionCreateRequest(BaseModel):
+    """Request payload for explicitly starting a new user chat session."""
+
+    title: Optional[str] = Field(default=None, max_length=160)
+    asset_id: Optional[int] = Field(default=None, ge=1)
+
+    @field_validator("title")
+    @classmethod
+    def _clean_title(cls, value: Optional[str]) -> Optional[str]:
+        return sanitize_session_title(value)
+
+
+class ChatSessionUpdateRequest(BaseModel):
+    """Request payload for renaming a chat session."""
+
+    title: str = Field(..., min_length=1, max_length=160)
+
+    @field_validator("title")
+    @classmethod
+    def _validate_title(cls, value: str) -> str:
+        cleaned = sanitize_session_title(value)
+        if not cleaned:
+            raise ValueError("Session title cannot be empty.")
+        return cleaned
+
+
+class ChatSessionSummaryResponse(BaseModel):
+    """Metadata summary for one of the current user's saved chats."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    user_id: int
+    asset_id: Optional[int] = None
+    title: str
+    message_count: int = 0
+    last_query: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ChatSessionDetailResponse(ChatSessionSummaryResponse):
+    """Full saved chat session including ordered conversation messages."""
+
+    messages: List[QALogResponse] = Field(default_factory=list)
+
+
+class ManualCatalogEntry(BaseModel):
+    """Metadata entry for an archived OEM technical PDF manual."""
+
+    filename: str
+    manual_id: str
+    manufacturer: str
+    asset_type: str
+    model_name: Optional[str] = None
+    voltage_class: Optional[str] = None
+    size_bytes: int
+    status: str = "available"
+
+
+class ManualIngestResponse(BaseModel):
+    """Summary returned after ingesting and indexing a PDF manual into the RAG store."""
+
+    status: str
+    manual_id: str
+    document_name: str
+    asset_type: str
+    manufacturer: str
+    total_pages: int
+    chunks_ingested: int
+    images_extracted: int = 0
+    tables_extracted: int = 0
+    message: str

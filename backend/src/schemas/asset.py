@@ -114,6 +114,14 @@ class AssetListResponse(BaseModel):
     items: List[AssetResponse]
 
 
+class AssetSummaryResponse(BaseModel):
+    total: int
+    active: int
+    maintenance: int
+    fault: int
+    decommissioned: int
+
+
 class SpatialRadiusFilter(BaseModel):
     center_lat: float = Field(..., ge=-90.0, le=90.0)
     center_lon: float = Field(..., ge=-180.0, le=180.0)

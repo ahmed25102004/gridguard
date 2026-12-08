@@ -19,7 +19,7 @@ sqlite_admin.before_drop = lambda *args, **kwargs: None
 from backend.src.database import Base, get_db
 from backend.src.helpers.auth import create_access_token, hash_password
 from backend.src.main import app
-from backend.src.models import Asset, AssetStatus, AssetType, QALog, Role, Substation, User
+from backend.src.models import Asset, AssetStatus, AssetType, ChatSession, QALog, Role, Substation, User
 from backend.src.routes.ai_assistant import get_ai_proxy_service
 from backend.src.services.ai_proxy_service import AIProxyService
 
@@ -409,11 +409,18 @@ def test_qa_history_role_scoping_and_asset_filter(db_session):
         assert len(tech_hist.json()) == 1
         assert tech_hist.json()[0]["query"] == "Technician asset query"
 
-        # Engineer sees all logs, and can filter by asset_id
-        eng_hist = client.get(f"/api/v1/ai/assistant/history?asset_id={asset.id}", headers=_auth_header(eng))
+        # Engineer only sees their own logs (cannot access other users' QALogs without audit:read)
+        eng_hist = client.get("/api/v1/ai/assistant/history", headers=_auth_header(eng))
         assert eng_hist.status_code == 200
         assert len(eng_hist.json()) == 1
-        assert eng_hist.json()[0]["asset_id"] == asset.id
+        assert eng_hist.json()[0]["query"] == "Engineer global query"
+
+        # Admin sees all logs, and can filter by asset_id
+        admin = db_session["admin"]
+        admin_hist = client.get(f"/api/v1/ai/assistant/history?asset_id={asset.id}", headers=_auth_header(admin))
+        assert admin_hist.status_code == 200
+        assert len(admin_hist.json()) == 1
+        assert admin_hist.json()[0]["asset_id"] == asset.id
     finally:
         app.dependency_overrides.clear()
 
@@ -484,5 +491,138 @@ def test_proxy_forwards_previous_query_and_language_for_arabic_followups(db_sess
         assert captured["query"] == "ممكن تشرحلي بي العربي"
         assert captured["previous_query"] == "Transformer oil BDV limit"
         assert captured["language"] == "ar"
+    finally:
+        app.dependency_overrides.clear()
+
+
+# ==============================================================================
+# 6. Multi-Chat Sessions, Persistence & Strict Per-User Isolation Tests
+# ==============================================================================
+
+def test_multi_chat_sessions_create_append_rename_delete_and_user_isolation(db_session):
+    captured_bodies: list[Dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured_bodies.append(body)
+        return httpx.Response(
+            200,
+            json={
+                "query": body["query"],
+                "answer": f"Verified response for: {body['query']}",
+                "citations": [
+                    {
+                        "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+                        "manual_id": "ABB-DIST-TRAFO-01",
+                        "manufacturer": "ABB",
+                        "asset_type": "Transformer",
+                        "page_num": 23,
+                        "similarity_score": 0.85,
+                        "excerpt": "BDV value of the oil should be more than 50kV.",
+                        "images": [],
+                    }
+                ],
+                "is_grounded": True,
+                "max_similarity": 0.85,
+            },
+        )
+
+    client = _make_client(db_session, httpx.MockTransport(handler))
+    try:
+        tech = db_session["technician"]
+        eng = db_session["engineer"]
+        admin = db_session["admin"]
+
+        # 1. Technician sends first question without session_id -> auto-creates saved ChatSession
+        q1 = client.post(
+            "/api/v1/ai/assistant/query",
+            headers=_auth_header(tech),
+            json={"query": "What is transformer oil BDV limit?"},
+        )
+        assert q1.status_code == 200
+        d1 = q1.json()
+        sid1 = d1["session_id"]
+        assert sid1 is not None
+        assert d1["session_title"] == "What is transformer oil BDV limit?"
+
+        # 2. Follow-up inside same session_id inherits previous_query automatically
+        q2 = client.post(
+            "/api/v1/ai/assistant/query",
+            headers=_auth_header(tech),
+            json={"query": "اشرح لي بالعربي", "session_id": sid1, "language": "ar"},
+        )
+        assert q2.status_code == 200
+        assert captured_bodies[-1]["previous_query"] == "What is transformer oil BDV limit?"
+
+        # 3. Technician explicitly starts a second separate chat session
+        s2_create = client.post(
+            "/api/v1/ai/assistant/sessions",
+            headers=_auth_header(tech),
+            json={"title": "Siemens 8DA10 SF6 Diagnostics"},
+        )
+        assert s2_create.status_code == 201
+        sid2 = s2_create.json()["id"]
+        assert sid2 != sid1
+
+        client.post(
+            "/api/v1/ai/assistant/query",
+            headers=_auth_header(tech),
+            json={"query": "8DA10 SF6 low pressure lockout", "session_id": sid2},
+        )
+
+        # 4. List technician's saved sessions -> contains 2 distinct threads
+        list_resp = client.get("/api/v1/ai/assistant/sessions", headers=_auth_header(tech))
+        assert list_resp.status_code == 200
+        sessions_data = list_resp.json()
+        assert len(sessions_data) == 2
+        by_id = {s["id"]: s for s in sessions_data}
+        assert by_id[sid1]["message_count"] == 2
+        assert by_id[sid2]["message_count"] == 1
+        assert by_id[sid2]["title"] == "Siemens 8DA10 SF6 Diagnostics"
+
+        # 5. Fetch full chronological history for chat #1
+        detail_resp = client.get(f"/api/v1/ai/assistant/sessions/{sid1}", headers=_auth_header(tech))
+        assert detail_resp.status_code == 200
+        detail = detail_resp.json()
+        assert len(detail["messages"]) == 2
+        assert detail["messages"][0]["query"] == "What is transformer oil BDV limit?"
+        assert detail["messages"][1]["query"] == "اشرح لي بالعربي"
+        assert detail["messages"][0]["citations"][0]["page_num"] == 23
+
+        # 6. Rename chat #1
+        rename_resp = client.patch(
+            f"/api/v1/ai/assistant/sessions/{sid1}",
+            headers=_auth_header(tech),
+            json={"title": "Oil BDV Check (Resolved)"},
+        )
+        assert rename_resp.status_code == 200
+        assert rename_resp.json()["title"] == "Oil BDV Check (Resolved)"
+
+        # 7. Strict Per-User Isolation: Engineer AND Admin must NOT see, read, rename, or delete Tech's sessions
+        for other_user in (eng, admin):
+            other_list = client.get("/api/v1/ai/assistant/sessions", headers=_auth_header(other_user))
+            assert other_list.status_code == 200
+            assert other_list.json() == []
+
+            assert client.get(f"/api/v1/ai/assistant/sessions/{sid1}", headers=_auth_header(other_user)).status_code == 404
+            assert client.patch(
+                f"/api/v1/ai/assistant/sessions/{sid1}",
+                headers=_auth_header(other_user),
+                json={"title": "Hijacked"},
+            ).status_code == 404
+            assert client.delete(f"/api/v1/ai/assistant/sessions/{sid1}", headers=_auth_header(other_user)).status_code == 404
+
+        # 8. Delete chat #1 cleanly (cascades its QALog rows, leaves chat #2 intact)
+        del_resp = client.delete(f"/api/v1/ai/assistant/sessions/{sid1}", headers=_auth_header(tech))
+        assert del_resp.status_code == 204
+        assert client.get(f"/api/v1/ai/assistant/sessions/{sid1}", headers=_auth_header(tech)).status_code == 404
+
+        remaining = client.get("/api/v1/ai/assistant/sessions", headers=_auth_header(tech)).json()
+        assert len(remaining) == 1
+        assert remaining[0]["id"] == sid2
+
+        db = db_session["db"]
+        assert db.query(ChatSession).filter(ChatSession.id == sid1).first() is None
+        assert db.query(QALog).filter(QALog.session_id == sid1).count() == 0
     finally:
         app.dependency_overrides.clear()

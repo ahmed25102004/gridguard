@@ -1,6 +1,6 @@
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
 from ..database import get_db
@@ -9,9 +9,16 @@ from ..models.user import User
 from ..schemas.ai_assistant import (
     AssistantQueryRequest,
     AssistantQueryResponse,
+    ChatSessionCreateRequest,
+    ChatSessionDetailResponse,
+    ChatSessionSummaryResponse,
+    ChatSessionUpdateRequest,
+    ManualCatalogEntry,
+    ManualIngestResponse,
     QALogResponse,
 )
 from ..services.ai_proxy_service import AIProxyService
+from ..services.audit_service import extract_client_ip, record_audit_event
 
 
 router = APIRouter(
@@ -70,6 +77,102 @@ async def query_ai_assistant(
 
 
 @router.get(
+    "/sessions",
+    response_model=List[ChatSessionSummaryResponse],
+    summary="List Current User Chat Sessions",
+    description="Returns all saved AI Copilot conversation threads owned strictly by the authenticated user.",
+)
+def list_chat_sessions(
+    asset_id: Optional[int] = Query(default=None, ge=1, description="Filter chats by asset ID"),
+    limit: int = Query(default=50, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_assistant_access),
+) -> List[ChatSessionSummaryResponse]:
+    return AIProxyService.list_sessions(
+        db=db,
+        current_user=current_user,
+        asset_id=asset_id,
+        limit=limit,
+    )
+
+
+@router.post(
+    "/sessions",
+    response_model=ChatSessionSummaryResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create New Chat Session",
+    description="Creates a new persistent AI Copilot chat session owned by the authenticated user.",
+)
+def create_chat_session(
+    payload: Optional[ChatSessionCreateRequest] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_assistant_access),
+) -> ChatSessionSummaryResponse:
+    return AIProxyService.create_session(
+        db=db,
+        current_user=current_user,
+        request=payload or ChatSessionCreateRequest(),
+    )
+
+
+@router.get(
+    "/sessions/{session_id}",
+    response_model=ChatSessionDetailResponse,
+    summary="Get Saved Chat Session Messages",
+    description="Retrieves a single owned chat session with its chronological Q&A history and citations.",
+)
+def get_chat_session_detail(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_assistant_access),
+) -> ChatSessionDetailResponse:
+    return AIProxyService.get_session_detail(
+        db=db,
+        current_user=current_user,
+        session_id=session_id,
+    )
+
+
+@router.patch(
+    "/sessions/{session_id}",
+    response_model=ChatSessionSummaryResponse,
+    summary="Rename Chat Session",
+    description="Updates the display title of a saved chat session owned by the authenticated user.",
+)
+def rename_chat_session(
+    session_id: int,
+    payload: ChatSessionUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_assistant_access),
+) -> ChatSessionSummaryResponse:
+    return AIProxyService.rename_session(
+        db=db,
+        current_user=current_user,
+        session_id=session_id,
+        title=payload.title,
+    )
+
+
+@router.delete(
+    "/sessions/{session_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete Chat Session",
+    description="Permanently deletes an owned chat session and its saved messages.",
+)
+def delete_chat_session(
+    session_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_assistant_access),
+) -> Response:
+    AIProxyService.delete_session(
+        db=db,
+        current_user=current_user,
+        session_id=session_id,
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
     "/history",
     response_model=List[QALogResponse],
     summary="Retrieve AI Assistant Q&A Audit Logs",
@@ -87,6 +190,79 @@ def get_qa_history(
         asset_id=asset_id,
         limit=limit,
     )
+
+
+@router.get(
+    "/manuals",
+    response_model=List[ManualCatalogEntry],
+    summary="List Archived Equipment Manuals",
+    description="Returns all archived OEM PDF manuals available in the Knowledge Base.",
+)
+def list_manuals(
+    current_user: User = Depends(require_assistant_access),
+) -> List[ManualCatalogEntry]:
+    return AIProxyService.list_archived_manuals()
+
+
+@router.post(
+    "/manuals/ingest",
+    response_model=ManualIngestResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Upload and Index OEM PDF Manual (Admin/Engineer)",
+)
+async def upload_and_ingest_manual(
+    request: Request,
+    file: UploadFile = File(...),
+    manual_id: str = Form(..., min_length=2, max_length=100),
+    manufacturer: str = Form(..., min_length=2, max_length=100),
+    asset_type: str = Form(..., min_length=2, max_length=100),
+    version: Optional[str] = Form(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_assistant_access),
+    proxy_service: AIProxyService = Depends(get_ai_proxy_service),
+) -> ManualIngestResponse:
+    role_name = getattr(current_user.role, "name", None)
+    if role_name not in {"Admin", "SuperAdmin", "Engineer"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: Uploading OEM manuals requires Engineer or Admin role.",
+        )
+
+    filename = file.filename or "manual.pdf"
+    if not filename.lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only PDF documents (.pdf) are supported.",
+        )
+    content = await file.read()
+    if not content:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded PDF file is empty.",
+        )
+
+    result = await proxy_service.ingest_manual_pdf(
+        filename=filename,
+        content=content,
+        manual_id=manual_id,
+        asset_type=asset_type,
+        manufacturer=manufacturer,
+        version=version,
+    )
+    record_audit_event(
+        db,
+        user_id=current_user.id,
+        action_type="MANUAL_INGEST",
+        ip_address=extract_client_ip(request),
+        after_values={
+            "manual_id": result.manual_id,
+            "document_name": result.document_name,
+            "manufacturer": result.manufacturer,
+            "chunks_ingested": result.chunks_ingested,
+        },
+        details=f"Indexed OEM manual {result.manual_id} ({result.chunks_ingested} chunks)",
+    )
+    return result
 
 
 @router.get(

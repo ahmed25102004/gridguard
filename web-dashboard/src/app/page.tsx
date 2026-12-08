@@ -188,63 +188,50 @@ export default function HomePage() {
         </div>
       </header>
 
-      {/* Edge-to-Edge Electric Blue Hero Section (Matching Mobile Login/Splash Aesthetics) */}
-      <section className="relative pt-14 pb-28 overflow-hidden bg-gradient-to-b from-[#093170] via-[#0D47A1] to-[#1E88E5] text-white">
-        {/* Transmission Tower Wireframes */}
-        <svg
-          aria-hidden="true"
-          className="pointer-events-none absolute left-4 lg:left-16 bottom-6 h-64 w-64 text-white/10"
-          viewBox="0 0 200 200"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-        >
-          <path d="M100 18 L68 182 M100 18 L132 182 M52 62 L148 62 M40 106 L160 106 M76 132 L124 84 M124 132 L76 84" />
-        </svg>
-        <svg
-          aria-hidden="true"
-          className="pointer-events-none absolute right-4 lg:right-16 bottom-6 h-64 w-64 text-white/10"
-          viewBox="0 0 200 200"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-        >
-          <path d="M100 18 L68 182 M100 18 L132 182 M52 62 L148 62 M40 106 L160 106 M76 132 L124 84 M124 132 L76 84" />
-        </svg>
+      {/* Edge-to-Edge Golden-Hour Substation Hero Section */}
+      <section className="relative pt-16 sm:pt-24 pb-36 sm:pb-44 overflow-hidden bg-[#070D17] text-white">
+        {/* Full-Bleed Substation Background Image */}
+        <img
+          src="/images/substation-bg.jpg"
+          alt="High-voltage electrical substation at sunset"
+          className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center"
+        />
+        {/* Balanced Atmospheric Scrim Keeping Sunset, Pylons, and Control Bays Crisp */}
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#060D1A]/75 via-[#091529]/50 to-[#060D1A]/85" />
 
         <div className="relative z-10 mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="text-center max-w-3xl mx-auto">
-            <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full border border-white/25 bg-white/15 text-white text-xs font-semibold mb-6">
-              <Wifi className="w-3.5 h-3.5 text-[#E3F2FD]" />
+            <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full border border-white/25 bg-[#0B1424]/55 backdrop-blur-md text-white text-xs font-semibold mb-6 shadow-sm">
+              <Wifi className="w-3.5 h-3.5 text-[#81C784]" />
               <span>Next-Gen Power Grid Intelligence · Production Ready</span>
             </div>
 
-            <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-[1.14]">
+            <h1 className="text-3xl sm:text-5xl lg:text-[54px] font-extrabold tracking-tight text-white leading-[1.12] drop-shadow-[0_4px_22px_rgba(0,0,0,0.65)]">
               Autonomous High-Voltage Grid Intelligence &amp; Telemetry
             </h1>
 
-            <p className="mt-5 text-sm sm:text-base text-[#E3F2FD]/90 leading-relaxed font-normal max-w-2xl mx-auto">
+            <p className="mt-5 text-sm sm:text-base text-white/90 leading-relaxed font-normal max-w-2xl mx-auto drop-shadow-[0_2px_10px_rgba(0,0,0,0.65)]">
               Continuous IoT telemetry streaming over TLS 1.3 &amp; mTLS, predictive ML transformer diagnostics, PostGIS spatial radar, grounded OEM AI manuals, and OWASP BOLA isolation.
             </p>
 
-            <div className="mt-8 flex flex-wrap items-center justify-center gap-3.5">
+            <div className="mt-9 flex flex-wrap items-center justify-center gap-3.5">
               <Link
                 href="/assets"
-                className="inline-flex items-center gap-2 px-6 py-3.5 text-sm font-extrabold text-[#0D47A1] rounded-2xl bg-white hover:bg-[#E3F2FD] shadow-md transition"
+                className="inline-flex items-center gap-2 px-6 py-3.5 text-sm font-extrabold text-[#0D47A1] rounded-2xl bg-white hover:bg-[#E3F2FD] shadow-lg transition"
               >
                 <Layers className="w-4 h-4" />
                 <span>Launch Asset Console</span>
               </Link>
               <Link
                 href="/login"
-                className="inline-flex items-center gap-2 px-6 py-3.5 text-sm font-bold text-white rounded-2xl bg-white/15 hover:bg-white/25 border border-white/30 transition"
+                className="inline-flex items-center gap-2 px-6 py-3.5 text-sm font-bold text-white rounded-2xl bg-[#0B1424]/60 hover:bg-[#0B1424]/85 backdrop-blur-md border border-white/30 transition shadow-sm"
               >
                 <Lock className="w-4 h-4" />
                 <span>Sign In</span>
               </Link>
               <Link
                 href="/signup"
-                className="inline-flex items-center gap-2 px-6 py-3.5 text-sm font-bold text-white/90 hover:text-white rounded-2xl border border-white/20 hover:bg-white/10 transition"
+                className="inline-flex items-center gap-2 px-6 py-3.5 text-sm font-bold text-white rounded-2xl bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/25 transition"
               >
                 <span>Create Account</span>
               </Link>

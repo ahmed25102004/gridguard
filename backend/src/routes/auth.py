@@ -1,7 +1,7 @@
 from typing import List, Optional
 
 import redis
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from sqlalchemy.orm import Session
@@ -14,6 +14,7 @@ from ..helpers.auth import (
     decode_token,
     get_current_user,
     hash_password,
+    oauth2_scheme,
     verify_password,
 )
 
@@ -27,7 +28,8 @@ from ..helpers.token_blacklist import (
     blacklist_token,
     is_token_blacklisted,
 )
-from ..models import Role, User
+from ..models import Role, Substation, User
+from ..services.audit_service import extract_client_ip, record_audit_event
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -42,6 +44,7 @@ class RegisterRequest(BaseModel):
     )
     full_name: Optional[str] = Field(default=None, max_length=100)
     role_name: str = Field(default="Technician")
+    substation_id: Optional[int] = Field(default=None, ge=1)
 
 
 class LoginRequest(BaseModel):
@@ -75,6 +78,7 @@ class UserResponse(BaseModel):
     full_name: Optional[str] = None
     is_active: bool
     role: Optional[str] = None
+    substation_id: Optional[int] = None
     permissions: List[str] = Field(default_factory=list)
 
 
@@ -108,6 +112,7 @@ def _revoke_token(token: str, expires_at: int) -> None:
 )
 def register_user(
     payload: RegisterRequest,
+    request: Request,
     db: Session = Depends(get_db),
 ) -> UserResponse:
     """Create a user with a validated, hashed password."""
@@ -127,11 +132,20 @@ def register_user(
             detail="Requested role does not exist",
         )
 
+    if payload.substation_id is not None:
+        sub = db.query(Substation).filter(Substation.id == payload.substation_id).first()
+        if not sub:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Substation with ID {payload.substation_id} does not exist",
+            )
+
     new_user = User(
         email=payload.email,
         hashed_password=hash_password(payload.password),
         full_name=payload.full_name,
         role_id=role.id,
+        substation_id=payload.substation_id,
         is_active=True,
     )
 
@@ -143,12 +157,26 @@ def register_user(
         db.rollback()
         raise
 
+    record_audit_event(
+        db,
+        user_id=new_user.id,
+        action_type="AUTH_REGISTER",
+        ip_address=extract_client_ip(request),
+        after_values={
+            "email": new_user.email,
+            "role": role.name,
+            "full_name": new_user.full_name,
+        },
+        details=f"Registered user {new_user.email} with role {role.name}",
+    )
+
     return UserResponse(
         id=new_user.id,
         email=new_user.email,
         full_name=new_user.full_name,
         is_active=new_user.is_active,
         role=role.name,
+        substation_id=new_user.substation_id,
         permissions=[permission.name for permission in role.permissions],
     )
 
@@ -216,7 +244,17 @@ def _authenticate_and_create_tokens(
         "sub": user.email,
         "user_id": user.id,
         "role": user.role.name if user.role else None,
+        "substation_id": user.substation_id,
     }
+
+    record_audit_event(
+        db,
+        user_id=user.id,
+        action_type="AUTH_LOGIN",
+        ip_address=client_ip,
+        after_values={"email": user.email, "role": user.role.name if user.role else None},
+        details=f"Authenticated {user.email}",
+    )
 
     return TokenResponse(
         access_token=create_access_token(data=token_data),
@@ -355,6 +393,7 @@ def refresh_access_token(
             "sub": user.email,
             "user_id": user.id,
             "role": user.role.name if user.role else None,
+            "substation_id": user.substation_id,
         }
     )
     new_refresh_token = create_refresh_token(
@@ -389,5 +428,96 @@ def get_authenticated_user_profile(
         full_name=current_user.full_name,
         is_active=current_user.is_active,
         role=current_user.role.name if current_user.role else None,
+        substation_id=current_user.substation_id,
         permissions=permissions,
     )
+
+
+class UserSummaryResponse(BaseModel):
+    """Safe public operator summary for assignment & Admin audit filters."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    email: EmailStr
+    full_name: Optional[str] = None
+    role: Optional[str] = None
+    substation_id: Optional[int] = None
+    is_active: bool
+
+
+@router.get(
+    "/users",
+    response_model=List[UserSummaryResponse],
+    summary="List platform users for Admin & Engineer operations",
+)
+def list_users(
+    role: Optional[str] = Query(default=None, description="Filter by role name (e.g. Technician)"),
+    active_only: bool = Query(default=True),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> List[UserSummaryResponse]:
+    user_role = getattr(current_user.role, "name", None)
+    if user_role not in {"Admin", "SuperAdmin", "Engineer"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: User directory requires Admin or Engineer role.",
+        )
+
+    query = db.query(User)
+    if active_only:
+        query = query.filter(User.is_active.is_(True))
+    if role:
+        role_row = db.query(Role).filter(Role.name == role).first()
+        if not role_row:
+            return []
+        query = query.filter(User.role_id == role_row.id)
+
+    users = query.order_by(User.id.asc()).all()
+    if user_role == "Engineer" and current_user.substation_id is not None:
+        users = [
+            u
+            for u in users
+            if u.substation_id is None or u.substation_id == current_user.substation_id
+        ]
+    return [
+        UserSummaryResponse(
+            id=u.id,
+            email=u.email,
+            full_name=u.full_name,
+            role=u.role.name if u.role else None,
+            substation_id=u.substation_id,
+            is_active=u.is_active,
+        )
+        for u in users
+    ]
+
+
+@router.post(
+    "/logout",
+    status_code=status.HTTP_200_OK,
+    summary="Revoke current access token and log out",
+)
+def logout_user(
+    request: Request,
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Blacklist current access token (best-effort if Redis unavailable in dev) and record audit event."""
+    try:
+        payload = decode_token(token)
+        exp = payload.get("exp")
+        if isinstance(exp, (int, float)):
+            blacklist_token(token, int(exp))
+    except Exception:
+        pass
+
+    record_audit_event(
+        db,
+        user_id=current_user.id,
+        action_type="AUTH_LOGOUT",
+        ip_address=extract_client_ip(request),
+        details=f"Signed out {current_user.email}",
+    )
+    return {"status": "logged_out"}

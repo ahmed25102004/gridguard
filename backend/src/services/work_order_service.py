@@ -6,6 +6,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
+from ..models.asset import Asset, AssetStatus
 from ..models.substation import Substation
 from ..models.user import User
 from ..models.work_order import WorkOrder
@@ -27,7 +28,10 @@ ALLOWED_TRANSITIONS: Dict[str, Set[str]] = {
         WorkOrderStatus.IN_PROGRESS.value,
         WorkOrderStatus.PENDING.value,
     },
-    WorkOrderStatus.IN_PROGRESS.value: {WorkOrderStatus.COMPLETED.value},
+    WorkOrderStatus.IN_PROGRESS.value: {
+        WorkOrderStatus.ASSIGNED.value,
+        WorkOrderStatus.COMPLETED.value,
+    },
     WorkOrderStatus.COMPLETED.value: {WorkOrderStatus.VERIFIED.value},
     WorkOrderStatus.VERIFIED.value: set(),  # Terminal state
 }
@@ -61,33 +65,118 @@ class WorkOrderService:
             )
 
     @classmethod
+    def _resolve_and_validate_assignee(
+        cls,
+        db: Session,
+        technician_id: int,
+        target_substation_id: Optional[int],
+    ) -> User:
+        """Validates assignee existence, active status, role eligibility, and substation scope."""
+        technician = db.query(User).filter(User.id == technician_id).first()
+        if not technician:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Technician with User ID {technician_id} does not exist.",
+            )
+        if not technician.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot assign work order to an inactive technician account.",
+            )
+        tech_role = getattr(technician.role, "name", None)
+        if tech_role not in {"Technician", "Engineer"}:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"User #{technician_id} has role '{tech_role}'; only Technicians or Engineers can be assigned work orders.",
+            )
+        tech_substation = getattr(technician, "substation_id", None)
+        if (
+            tech_substation is not None
+            and target_substation_id is not None
+            and tech_substation != target_substation_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"Tenant violation: Operator #{technician_id} is scoped to substation "
+                    f"#{tech_substation} and cannot be assigned to substation #{target_substation_id}."
+                ),
+            )
+        return technician
+
+    @classmethod
     def create_work_order(
         cls,
         db: Session,
         payload: WorkOrderCreate,
         creator: User,
+        scoped_substation_id: Optional[int] = None,
     ) -> WorkOrder:
         """
-        Atomically creates a new Work Order in initial 'Pending' status.
+        Atomically creates a new Work Order (in 'Pending' or directly 'Assigned' if
+        assigned_to_id is provided) while respecting substation isolation.
         """
+        matched_asset: Optional[Asset] = None
+        if payload.equipment_id:
+            matched_asset = (
+                db.query(Asset).filter(Asset.asset_id == payload.equipment_id).first()
+            )
+            if (
+                matched_asset
+                and scoped_substation_id is not None
+                and matched_asset.substation_id != scoped_substation_id
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Tenant violation: Cannot create work orders for assets outside your assigned substation.",
+                )
+
+        target_substation_id = (
+            payload.substation_id
+            if payload.substation_id is not None
+            else (matched_asset.substation_id if matched_asset else scoped_substation_id)
+        )
+
+        if (
+            scoped_substation_id is not None
+            and target_substation_id is not None
+            and target_substation_id != scoped_substation_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Tenant violation: Cannot create work orders outside your assigned substation.",
+            )
+
         # Validate substation existence if provided
-        if payload.substation_id is not None:
-            substation = db.query(Substation).filter(Substation.id == payload.substation_id).first()
+        if target_substation_id is not None:
+            substation = db.query(Substation).filter(Substation.id == target_substation_id).first()
             if not substation:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Substation with ID {payload.substation_id} does not exist. Use a valid substation ID or set it to null.",
+                    detail=f"Substation with ID {target_substation_id} does not exist. Use a valid substation ID or set it to null.",
                 )
+
+        initial_status = WorkOrderStatus.PENDING.value
+        assignee_id: Optional[int] = None
+        if payload.assigned_to_id is not None:
+            assignee = cls._resolve_and_validate_assignee(
+                db, payload.assigned_to_id, target_substation_id
+            )
+            assignee_id = assignee.id
+            initial_status = WorkOrderStatus.ASSIGNED.value
 
         work_order = WorkOrder(
             title=payload.title,
             description=payload.description,
-            substation_id=payload.substation_id,
+            substation_id=target_substation_id,
             equipment_id=payload.equipment_id,
+            asset_id=matched_asset.id if matched_asset else None,
             priority=payload.priority.value,
-            status=WorkOrderStatus.PENDING.value,
+            status=initial_status,
             outage_cause=payload.outage_cause.value if payload.outage_cause else None,
             affected_customers_count=payload.affected_customers_count,
+            scheduled_date=payload.scheduled_date,
+            assigned_to_id=assignee_id,
             created_by_id=creator.id,
             version_id=1,
         )
@@ -107,13 +196,35 @@ class WorkOrderService:
             )
 
     @classmethod
-    def get_work_order_by_id(cls, db: Session, work_order_id: int) -> WorkOrder:
-        """Retrieves a single work order or raises 404."""
+    def get_work_order_by_id(
+        cls,
+        db: Session,
+        work_order_id: int,
+        scoped_substation_id: Optional[int] = None,
+        assignee_only_user_id: Optional[int] = None,
+    ) -> WorkOrder:
+        """Retrieves a single work order enforcing tenant and technician assignment scope."""
         work_order = db.query(WorkOrder).filter(WorkOrder.id == work_order_id).first()
         if not work_order:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Work Order with ID {work_order_id} does not exist.",
+            )
+        if (
+            scoped_substation_id is not None
+            and work_order.substation_id != scoped_substation_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Tenant violation: Access to work orders outside your assigned substation is denied.",
+            )
+        if (
+            assignee_only_user_id is not None
+            and work_order.assigned_to_id != assignee_only_user_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access forbidden: Technicians may only access work orders assigned to them.",
             )
         return work_order
 
@@ -126,11 +237,29 @@ class WorkOrderService:
         outage_cause_filter: Optional[str] = None,
         substation_id: Optional[int] = None,
         assigned_to_id: Optional[int] = None,
+        equipment_id: Optional[str] = None,
         skip: int = 0,
         limit: int = 100,
+        scoped_substation_id: Optional[int] = None,
+        assignee_only_user_id: Optional[int] = None,
     ) -> List[WorkOrder]:
-        """Queries work orders with optional filtering."""
+        """Queries work orders enforcing substation scoping and Technician assignment isolation."""
         query = db.query(WorkOrder)
+
+        if scoped_substation_id is not None:
+            if substation_id is not None and substation_id != scoped_substation_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Tenant violation: Access to work orders outside your assigned substation is denied.",
+                )
+            query = query.filter(WorkOrder.substation_id == scoped_substation_id)
+        elif substation_id:
+            query = query.filter(WorkOrder.substation_id == substation_id)
+
+        if assignee_only_user_id is not None:
+            query = query.filter(WorkOrder.assigned_to_id == assignee_only_user_id)
+        elif assigned_to_id:
+            query = query.filter(WorkOrder.assigned_to_id == assigned_to_id)
 
         if status_filter:
             query = query.filter(WorkOrder.status == status_filter)
@@ -138,10 +267,8 @@ class WorkOrderService:
             query = query.filter(WorkOrder.priority == priority_filter)
         if outage_cause_filter:
             query = query.filter(WorkOrder.outage_cause == outage_cause_filter)
-        if substation_id:
-            query = query.filter(WorkOrder.substation_id == substation_id)
-        if assigned_to_id:
-            query = query.filter(WorkOrder.assigned_to_id == assigned_to_id)
+        if equipment_id:
+            query = query.filter(WorkOrder.equipment_id == equipment_id)
 
         return query.order_by(WorkOrder.created_at.desc()).offset(skip).limit(limit).all()
 
@@ -152,12 +279,15 @@ class WorkOrderService:
         work_order_id: int,
         payload: WorkOrderAssign,
         assigner: User,
+        scoped_substation_id: Optional[int] = None,
     ) -> tuple[WorkOrder, DispatchNotification]:
         """
         Assigns work order to a technician, transitions status to 'Assigned',
         and triggers mobile dispatch notification.
         """
-        work_order = cls.get_work_order_by_id(db, work_order_id)
+        work_order = cls.get_work_order_by_id(
+            db, work_order_id, scoped_substation_id=scoped_substation_id
+        )
 
         # Work orders in Completed or Verified state cannot be re-assigned
         if work_order.status in [WorkOrderStatus.COMPLETED.value, WorkOrderStatus.VERIFIED.value]:
@@ -166,18 +296,10 @@ class WorkOrderService:
                 detail=f"Cannot assign work order in '{work_order.status}' status.",
             )
 
-        # Validate technician existence
-        technician = db.query(User).filter(User.id == payload.technician_id).first()
-        if not technician:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Technician with User ID {payload.technician_id} does not exist.",
-            )
-        if not technician.is_active:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cannot assign work order to an inactive technician account.",
-            )
+        # Validate technician eligibility & substation boundary
+        technician = cls._resolve_and_validate_assignee(
+            db, payload.technician_id, work_order.substation_id
+        )
 
         # State transition: if Pending, transition to Assigned
         if work_order.status == WorkOrderStatus.PENDING.value:
@@ -229,18 +351,44 @@ class WorkOrderService:
         work_order_id: int,
         payload: WorkOrderStatusUpdate,
         updater: User,
+        scoped_substation_id: Optional[int] = None,
+        assignee_only_user_id: Optional[int] = None,
     ) -> WorkOrder:
         """
-        Updates work order status strictly adhering to state machine transitions.
+        Updates work order status strictly adhering to state machine transitions,
+        role boundaries, and execution notes persistence.
         """
-        work_order = cls.get_work_order_by_id(db, work_order_id)
+        work_order = cls.get_work_order_by_id(
+            db,
+            work_order_id,
+            scoped_substation_id=scoped_substation_id,
+            assignee_only_user_id=assignee_only_user_id,
+        )
         target_status = payload.status.value
+        updater_role = getattr(updater.role, "name", "")
 
         # Enforce State Machine validation
         cls.validate_transition(work_order.status, target_status)
 
-        # Business rules for specific target states
+        if (
+            updater_role == "Technician"
+            and work_order.status == WorkOrderStatus.ASSIGNED.value
+            and target_status == WorkOrderStatus.PENDING.value
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only Engineers and Admins can unassign or return a work order to Pending.",
+            )
+
+        # Business rules for specific target states & Asset lifecycle handoff
         now_utc = datetime.now(timezone.utc)
+        linked_asset: Optional[Asset] = work_order.asset
+        if linked_asset is None and work_order.equipment_id:
+            linked_asset = (
+                db.query(Asset).filter(Asset.asset_id == work_order.equipment_id).first()
+            )
+            if linked_asset is not None:
+                work_order.asset_id = linked_asset.id
 
         if target_status == WorkOrderStatus.IN_PROGRESS.value:
             if not work_order.assigned_to_id:
@@ -248,19 +396,38 @@ class WorkOrderService:
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                     detail="Cannot move work order to 'In Progress' without an assigned technician.",
                 )
+            if linked_asset is not None and linked_asset.status == AssetStatus.ACTIVE.value:
+                linked_asset.status = AssetStatus.MAINTENANCE.value
 
         elif target_status == WorkOrderStatus.COMPLETED.value:
             work_order.completed_at = now_utc
+            if linked_asset is not None:
+                linked_asset.last_inspection_date = now_utc
 
         elif target_status == WorkOrderStatus.VERIFIED.value:
             # Only Engineers or Admins can verify
-            updater_role = getattr(updater.role, "name", "")
             if updater_role not in ["Admin", "Engineer"]:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Only Engineers and Admins are authorized to verify and close work orders.",
                 )
             work_order.verified_at = now_utc
+            if linked_asset is not None:
+                linked_asset.last_inspection_date = now_utc
+                if payload.restore_asset_active and linked_asset.status in (
+                    AssetStatus.MAINTENANCE.value,
+                    AssetStatus.FAULT.value,
+                ):
+                    linked_asset.status = AssetStatus.ACTIVE.value
+
+        clean_note = (payload.resolution_notes or "").strip()
+        if clean_note:
+            if work_order.resolution_notes and clean_note not in work_order.resolution_notes:
+                work_order.resolution_notes = (
+                    f"{work_order.resolution_notes}\n[{target_status}] {clean_note}"
+                )
+            else:
+                work_order.resolution_notes = clean_note
 
         work_order.status = target_status
 

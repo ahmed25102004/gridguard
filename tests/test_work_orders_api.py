@@ -298,20 +298,24 @@ def test_list_and_filter_work_orders(client: TestClient, engineer_headers: dict,
         headers=engineer_headers,
     )
 
-    # 1. All users (including Technician) can view list
-    all_resp = client.get("/work-orders", headers=tech_headers)
+    # 1. Engineer can view all unassigned/global work orders; Technician sees only assigned WOs
+    all_resp = client.get("/work-orders", headers=engineer_headers)
     assert all_resp.status_code == status.HTTP_200_OK
     assert len(all_resp.json()) == 3
 
+    tech_unassigned = client.get("/work-orders", headers=tech_headers)
+    assert tech_unassigned.status_code == status.HTTP_200_OK
+    assert tech_unassigned.json() == []
+
     # 2. Filter by priority
-    filter_prio = client.get("/work-orders?priority=Emergency", headers=tech_headers)
+    filter_prio = client.get("/work-orders?priority=Emergency", headers=engineer_headers)
     assert filter_prio.status_code == status.HTTP_200_OK
     prio_data = filter_prio.json()
     assert len(prio_data) == 1
     assert prio_data[0]["title"] == "WO 1 - Storm Outage"
 
     # 3. Filter by outage_cause
-    filter_cause = client.get("/work-orders?outage_cause=Maintenance", headers=tech_headers)
+    filter_cause = client.get("/work-orders?outage_cause=Maintenance", headers=engineer_headers)
     assert filter_cause.status_code == status.HTTP_200_OK
     cause_data = filter_cause.json()
     assert len(cause_data) == 1
@@ -319,7 +323,7 @@ def test_list_and_filter_work_orders(client: TestClient, engineer_headers: dict,
 
 
 def test_get_work_order_by_id(client: TestClient, engineer_headers: dict, tech_headers: dict):
-    """Retrieve single work order or return 404 for non-existent ID."""
+    """Retrieve single work order or return 404/403 per role isolation."""
     create_resp = client.post(
         "/work-orders",
         json={"title": "Specific Asset Inspection", "priority": "Medium"},
@@ -327,11 +331,15 @@ def test_get_work_order_by_id(client: TestClient, engineer_headers: dict, tech_h
     )
     wo_id = create_resp.json()["id"]
 
-    get_resp = client.get(f"/work-orders/{wo_id}", headers=tech_headers)
+    get_resp = client.get(f"/work-orders/{wo_id}", headers=engineer_headers)
     assert get_resp.status_code == status.HTTP_200_OK
     assert get_resp.json()["id"] == wo_id
 
-    notFound = client.get("/work-orders/99999", headers=tech_headers)
+    # Unassigned work order is forbidden for Technician
+    tech_forbidden = client.get(f"/work-orders/{wo_id}", headers=tech_headers)
+    assert tech_forbidden.status_code == status.HTTP_403_FORBIDDEN
+
+    notFound = client.get("/work-orders/99999", headers=engineer_headers)
     assert notFound.status_code == status.HTTP_404_NOT_FOUND
 
 

@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     EMBEDDING_PROVIDER: str = "onnx"
     EMBEDDING_MODEL_NAME: str = "models/gemini-embedding-001"
     GEMINI_API_KEY: Optional[str] = None
+    GEMINI_CHAT_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_FALLBACK_MODELS: str = "gemini-3.5-flash,gemini-flash-latest"
     OPENAI_API_KEY: Optional[str] = None
 
     # Remote Embedding Throttling (protects against provider per-minute quota limits,
@@ -57,8 +59,11 @@ class Settings(BaseSettings):
 
     # RAG Retrieval & Grounding Thresholds
     # Cosine distance ranges from 0 (identical) to 2 (opposite).
-    # Similarity score is defined as: 1.0 - distance.
-    SIMILARITY_THRESHOLD: float = 0.65
+    # Similarity score is defined as: 1.0 - distance (or calibrated hybrid score).
+    SIMILARITY_THRESHOLD: float = 0.70
+    RELEVANCE_THRESHOLD: float = 0.45
+    MAX_RETRIEVAL_RETRIES: int = 2
+    USE_HYBRID_SEARCH: bool = True
     DEFAULT_TOP_K: int = 4
 
     # PyMuPDF Table Extraction Hardening

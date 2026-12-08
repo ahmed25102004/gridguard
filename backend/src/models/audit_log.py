@@ -1,14 +1,15 @@
 """Immutable audit log (write-once, read-many).
 
-Rows can only be inserted. Database triggers block UPDATE, DELETE and
-(on PostgreSQL) TRUNCATE, so even code with direct database access cannot
-rewrite history without first dropping the trigger.
+Rows can only be inserted. ORM listeners and database triggers block UPDATE,
+DELETE and (on PostgreSQL) TRUNCATE, so even code with direct database access
+cannot rewrite history without first dropping the trigger.
 """
 from datetime import datetime, timezone
-from typing import Any, Optional
+import json
+from typing import Any, Dict, Optional
 
-from sqlalchemy import BigInteger, DDL, DateTime, Integer, JSON, String, event
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import BigInteger, DDL, DateTime, Integer, JSON, String, Text, event
+from sqlalchemy.orm import Mapped, mapped_column, synonym
 
 from ..database import Base
 
@@ -20,11 +21,11 @@ _PK = BigInteger().with_variant(Integer, "sqlite")
 
 
 class AuditLog(Base):
-    """One state-changing action (POST / PUT / DELETE) performed on the API."""
+    """Immutable platform and API audit entry backed by a SHA-256 hash chain."""
 
     __tablename__ = "audit_logs"
 
-    id: Mapped[int] = mapped_column(_PK, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(_PK, primary_key=True, autoincrement=True, index=True)
 
     # Set in Python (not by the database) because the timestamp is part of the hash.
     created_at: Mapped[datetime] = mapped_column(
@@ -33,30 +34,58 @@ class AuditLog(Base):
         index=True,
         default=lambda: datetime.now(timezone.utc),
     )
+    # ORM synonym so Sprint 4 `AuditLog.timestamp` filters and ordering use `created_at`.
+    timestamp = synonym("created_at")
 
     # No foreign key on purpose: a FK with ON DELETE would try to modify audit
-    # rows when a user is deleted, and the triggers would (rightly) block it.
+    # rows when a referenced row is deleted, and triggers would (rightly) block it.
     user_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
     user_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
-    ip_address: Mapped[str] = mapped_column(String(45), nullable=False)
-    method: Mapped[str] = mapped_column(String(10), nullable=False)
-    path: Mapped[str] = mapped_column(String(500), nullable=False)
-    action_type: Mapped[str] = mapped_column(
-        String(20), nullable=False, index=True
-    )  # CREATE / UPDATE / DELETE
+    ip_address: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    method: Mapped[str] = mapped_column(String(10), nullable=False, default="INTERNAL")
+    path: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    action_type: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
     resource_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     resource_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
-    status_code: Mapped[int] = mapped_column(Integer, nullable=False)
+    status_code: Mapped[int] = mapped_column(Integer, nullable=False, default=200)
 
     before_data: Mapped[Optional[Any]] = mapped_column(JSON, nullable=True)
     after_data: Mapped[Optional[Any]] = mapped_column(JSON, nullable=True)
+
+    # Sprint 4 structured domain context columns
+    asset_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    substation_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    work_order_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    before_values_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    after_values_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    details: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
 
     # Hash chain: entry_hash = SHA-256 of this entry's fields plus prev_hash.
     prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     entry_hash: Mapped[str] = mapped_column(
         String(64), nullable=False, unique=True, index=True
     )
+
+    def parsed_before(self) -> Optional[Dict[str, Any]]:
+        if self.before_values_json:
+            try:
+                data = json.loads(self.before_values_json)
+                if isinstance(data, dict):
+                    return data
+            except (TypeError, ValueError):
+                pass
+        return self.before_data if isinstance(self.before_data, dict) else None
+
+    def parsed_after(self) -> Optional[Dict[str, Any]]:
+        if self.after_values_json:
+            try:
+                data = json.loads(self.after_values_json)
+                if isinstance(data, dict):
+                    return data
+            except (TypeError, ValueError):
+                pass
+        return self.after_data if isinstance(self.after_data, dict) else None
 
     def __repr__(self) -> str:
         return (

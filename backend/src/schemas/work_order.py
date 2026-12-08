@@ -35,15 +35,28 @@ class WorkOrderBase(BaseModel):
     priority: WorkOrderPriority = Field(default=WorkOrderPriority.MEDIUM, description="Task urgency level")
     outage_cause: Optional[OutageCause] = Field(None, description="Outage cause classification")
     affected_customers_count: int = Field(default=0, ge=0, description="Number of consumers affected by this outage")
+    scheduled_date: Optional[datetime] = Field(None, description="Target maintenance due date")
 
 
 class WorkOrderCreate(WorkOrderBase):
-    pass
+    assigned_to_id: Optional[int] = Field(
+        None,
+        ge=1,
+        description="Optional technician/engineer user ID to assign atomically at creation",
+    )
 
 
 class WorkOrderStatusUpdate(BaseModel):
     status: WorkOrderStatus = Field(..., description="Target status in state machine")
-    resolution_notes: Optional[str] = Field(None, description="Field technician observations or completion summary")
+    resolution_notes: Optional[str] = Field(
+        None,
+        max_length=2000,
+        description="Field technician observations or completion summary",
+    )
+    restore_asset_active: bool = Field(
+        False,
+        description="When verifying completion, optionally restore linked asset status to Active",
+    )
 
 
 class WorkOrderAssign(BaseModel):
@@ -73,6 +86,7 @@ class WorkOrderResponse(WorkOrderBase):
     updated_at: datetime
     completed_at: Optional[datetime] = None
     verified_at: Optional[datetime] = None
+    resolution_notes: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

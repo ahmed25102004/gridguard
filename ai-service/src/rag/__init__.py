@@ -51,6 +51,19 @@ from .hybrid_search import (
     HybridSearchResult,
     HybridSearchResponse,
 )
+from .provenance_tracker import (
+    DocumentIndexEntry,
+    ProvenanceRecord,
+    ProvenanceTracker,
+)
+from .citation_engine import (
+    DEFAULT_SIMILARITY_THRESHOLD,
+    POLITE_UNGROUNDED_REFUSAL,
+    POLITE_UNGROUNDED_REFUSAL_AR,
+    CitationVerificationEngine,
+    FormattedCitation,
+    VerifiedAnswerResult,
+)
 
 __all__ = [
     "MultimodalPDFParser",
@@ -84,4 +97,13 @@ __all__ = [
     "HybridRetriever",
     "HybridSearchResult",
     "HybridSearchResponse",
+    "DocumentIndexEntry",
+    "ProvenanceRecord",
+    "ProvenanceTracker",
+    "DEFAULT_SIMILARITY_THRESHOLD",
+    "POLITE_UNGROUNDED_REFUSAL",
+    "POLITE_UNGROUNDED_REFUSAL_AR",
+    "CitationVerificationEngine",
+    "FormattedCitation",
+    "VerifiedAnswerResult",
 ]
