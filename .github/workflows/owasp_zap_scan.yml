@@ -1,0 +1,52 @@
+name: OWASP ZAP API Security Scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  zap_scan:
+    runs-on: ubuntu-latest
+    name: Scan API with ZAP
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install backend dependencies
+        run: pip install -r backend/requirements.txt
+
+      - name: Start FastAPI backend server
+        env:
+          DATABASE_URL: "sqlite:///./zap_ci.db"
+          JWT_SECRET_KEY: "ci-ephemeral-zap-scan-secret-key-32chars"
+        run: |
+          nohup uvicorn backend.src.main:app --host 0.0.0.0 --port 8000 > uvicorn.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/openapi.json > /dev/null; then
+              echo "Backend is ready on port 8000"
+              exit 0
+            fi
+            sleep 1
+          done
+          cat uvicorn.log
+          exit 1
+
+      - name: ZAP Scan
+        uses: zaproxy/action-api-scan@v0.10.0
+        with:
+          target: "http://172.17.0.1:8000/openapi.json"
+          format: "openapi"
+          fail_action: false
+          allow_issue_writing: false
+          cmd_options: "-a"

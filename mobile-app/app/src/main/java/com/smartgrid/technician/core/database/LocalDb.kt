@@ -181,6 +181,12 @@ class SqlCipherLocalDb(
         }
     }
 
+    internal fun getEncryptedDatabase(): SQLiteDatabase? {
+        return synchronized(this) {
+            database?.takeIf { it.isOpen }
+        }
+    }
+
     // ==========================================
     // Field Records implementation
     // ==========================================

@@ -28,6 +28,7 @@ from .schemas.document import (
     QueryResponse,
 )
 from .vector_store import VectorStoreManager, get_vector_store
+from .routes.analytics import analytics_router, AnalyticsEngineManager
 
 
 _runtime_lock_state = {
@@ -72,6 +73,7 @@ async def lifespan(app: FastAPI):
     """
     Application lifespan manager.
     Initializes vector store on startup and ensures persistence and data directories exist.
+    Warms up analytical engines (MTTR, failure distribution, weather impact).
     """
     os.makedirs(settings.CHROMA_PERSIST_DIR, exist_ok=True)
     os.makedirs(settings.MANUALS_DIR, exist_ok=True)
@@ -89,6 +91,8 @@ async def lifespan(app: FastAPI):
         except Exception:
             pass
     _sync_rag_runtime(vstore, force=True)
+    # Warm up tabular ML analytics engines for sub-50ms responses
+    AnalyticsEngineManager.warm_up()
     yield
 
 
@@ -98,6 +102,11 @@ app = FastAPI(
     version=settings.SERVICE_VERSION,
     lifespan=lifespan,
 )
+
+# Register analytics router (Sprint 3: Outage MTTR & Failure Distributions)
+# Supports both direct path (/analytics/...) and versioned API path (/api/v1/analytics/...)
+app.include_router(analytics_router)
+app.include_router(analytics_router, prefix="/api/v1")
 
 # Static file mount for extracted equipment diagrams and images
 os.makedirs(settings.IMAGES_DIR, exist_ok=True)

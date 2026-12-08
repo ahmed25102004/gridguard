@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from backend.src.middleware.security_headers import SecurityHeadersMiddleware
 
 from .database import Base, engine
 from .routes.ai_assistant import router as ai_assistant_router
@@ -98,6 +99,7 @@ app = FastAPI(
     redoc_url="/redoc",
     lifespan=lifespan,
 )
+app.add_middleware(SecurityHeadersMiddleware)
 
 # Configure Cross-Origin Resource Sharing (CORS) for web dashboard & mobile clients
 origins = [

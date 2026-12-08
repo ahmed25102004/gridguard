@@ -3,6 +3,7 @@ import pytest
 from fastapi import status
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -367,16 +368,16 @@ def test_asset_and_work_order_lifecycle_generates_immutable_audit_logs(
         == status.HTTP_405_METHOD_NOT_ALLOWED
     )
 
-    # 7. Database ORM event listeners strictly block UPDATE/DELETE mutations
+    # 7. Database triggers strictly block UPDATE/DELETE mutations
     log_row = db_session.query(AuditLog).filter(AuditLog.id == update_entry["id"]).first()
     assert log_row is not None
     log_row.details = "tampered"
-    with pytest.raises(ValueError, match="immutable"):
+    with pytest.raises(DBAPIError, match="append-only"):
         db_session.flush()
     db_session.rollback()
 
     log_row = db_session.query(AuditLog).filter(AuditLog.id == update_entry["id"]).first()
     db_session.delete(log_row)
-    with pytest.raises(ValueError, match="append-only"):
+    with pytest.raises(DBAPIError, match="append-only"):
         db_session.flush()
     db_session.rollback()

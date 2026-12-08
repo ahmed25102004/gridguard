@@ -30,12 +30,14 @@ def require_admin_audit_access(
     return current_user
 
 
-def _serialize_audit_log(entry: AuditLog) -> AuditLogResponse:
-    user_obj = entry.user
+def _serialize_audit_log(
+    entry: AuditLog,
+    user_obj: Optional[User] = None,
+) -> AuditLogResponse:
     return AuditLogResponse(
         id=entry.id,
         user_id=entry.user_id,
-        user_email=user_obj.email if user_obj else None,
+        user_email=user_obj.email if user_obj else entry.user_email,
         user_name=user_obj.full_name if user_obj else None,
         action_type=entry.action_type,
         asset_id=entry.asset_id,
@@ -78,9 +80,18 @@ def get_audit_logs(
         limit=limit,
         offset=offset,
     )
+    user_ids = {item.user_id for item in items if item.user_id is not None}
+    users_by_id = (
+        {
+            u.id: u
+            for u in db.query(User).filter(User.id.in_(user_ids)).all()
+        }
+        if user_ids
+        else {}
+    )
     return AuditLogListResponse(
         total=total,
-        items=[_serialize_audit_log(item) for item in items],
+        items=[_serialize_audit_log(item, users_by_id.get(item.user_id)) for item in items],
     )
 
 
@@ -101,4 +112,9 @@ def get_audit_log_detail(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Audit log with ID {log_id} not found.",
         )
-    return _serialize_audit_log(entry)
+    user_obj = (
+        db.query(User).filter(User.id == entry.user_id).first()
+        if entry.user_id is not None
+        else None
+    )
+    return _serialize_audit_log(entry, user_obj)
