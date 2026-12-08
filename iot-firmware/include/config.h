@@ -10,7 +10,7 @@
 #define WIFI_PASSWORD "GridGuardSecurePass123"
 #endif
 
-// EMQX MQTT Broker Settings
+// EMQX MQTT Broker Settings (optional if using MQTT transport)
 #ifndef MQTT_SERVER
 #define MQTT_SERVER "192.168.1.100"
 #define MQTT_PORT 1883
@@ -18,10 +18,25 @@
 #define MQTT_PASSWORD "Esp32SecureMqtt2026"
 #endif
 
-// Hardware Identification & Scoping
-#define SUBSTATION_ID "sub-north"
-#define FEEDER_ID "feeder-dhaka"
-#define ASSET_ID "ast-trf-001"
+// Direct HTTP JSON Ingestion to GridGuard Backend (set your PC LAN IP on the same Wi-Fi)
+#ifndef ENABLE_HTTP_INGEST
+#define ENABLE_HTTP_INGEST 1
+#endif
+#ifndef ENABLE_MQTT_INGEST
+#define ENABLE_MQTT_INGEST 0
+#endif
+#ifndef BACKEND_INGEST_URL
+#define BACKEND_INGEST_URL "http://192.168.1.100:8000/telemetry/ingest"
+#endif
+#ifndef DEVICE_INGEST_KEY
+#define DEVICE_INGEST_KEY "gridguard-esp32-dev-key-2026"
+#endif
+
+// Hardware Identification & Scoping (matches DB Asset code case-insensitively)
+#define SUBSTATION_ID "sub-cairo-north"
+#define FEEDER_ID "feeder-01"
+#define ASSET_ID "AST-TRF-001"
+#define RATED_POWER_W 2200.0f
 
 // Telemetry MQTT Topic Namespace matching GridGuard standard:
 // grid/substations/{sub_id}/feeders/{feeder_id}/assets/{asset_id}/telemetry

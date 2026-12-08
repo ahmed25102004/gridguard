@@ -31,6 +31,19 @@ class User(Base):
         index=True,
     )
 
+    # Optional tenant/substation isolation boundary (NULL = global/cross-substation)
+    substation_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey(
+            "substations.id",
+            ondelete="SET NULL",
+            use_alter=True,
+            name="fk_users_substation_id",
+        ),
+        nullable=True,
+        index=True,
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -48,8 +61,15 @@ class User(Base):
         lazy="selectin",
     )
 
+    assigned_substation: Mapped[Optional["Substation"]] = relationship(
+        "Substation",
+        foreign_keys=[substation_id],
+        lazy="selectin",
+    )
+
     substations: Mapped[List["Substation"]] = relationship(
         "Substation",
+        foreign_keys="Substation.created_by_id",
         back_populates="created_by",
     )
 

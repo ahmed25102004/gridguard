@@ -51,8 +51,10 @@ export function formatCitationDisplayName(citation: CitationBadgeData): string {
 
 export function CitationBadge({
   citation,
+  theme = "dark",
   onOpenModal,
 }: CitationBadgeProps) {
+  const isLight = theme === "light";
   const [modalOpen, setModalOpen] = useState(false);
   const [currentPage, setCurrentPage] = useState<number>(citation.page_num);
   const [numPages, setNumPages] = useState<number>(citation.page_num);
@@ -120,6 +122,12 @@ export function CitationBadge({
     onOpenModal?.(citation);
   };
 
+  const showCalibratedScore =
+    citation.verified !== false &&
+    citation.similarity_score >= 0.45 &&
+    (citation.relevance_score === undefined ||
+      citation.relevance_score === null ||
+      citation.relevance_score >= 0.45);
   const similarityPct = Math.round(citation.similarity_score * 100);
   const label = formatCitationDisplayName(citation);
 
@@ -130,15 +138,28 @@ export function CitationBadge({
         onClick={handleOpen}
         data-testid={`citation-badge-${citation.page_num}`}
         title={`Open ${citation.document_name} at Page ${citation.page_num}`}
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-semibold border transition cursor-pointer bg-[#1565C0]/25 border-[#64B5F6]/45 text-[#E3F2FD] hover:bg-[#1565C0]/45 hover:border-[#90CAF9]"
+        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-semibold border transition cursor-pointer ${
+          isLight
+            ? "bg-[#E8F1FB] border-[#93C5FD] text-[#123D78] hover:bg-[#DBEAFE] hover:border-[#1769C2]"
+            : "bg-[#1565C0]/25 border-[#64B5F6]/45 text-[#E3F2FD] hover:bg-[#1565C0]/45 hover:border-[#90CAF9]"
+        }`}
       >
-        <FileText className="w-3.5 h-3.5 shrink-0 text-[#7CB5F9]" />
+        <FileText className={`w-3.5 h-3.5 shrink-0 ${isLight ? "text-[#1769C2]" : "text-[#7CB5F9]"}`} />
         <span className="truncate max-w-[165px]">{label}</span>
-        <span className="px-2 py-0.5 rounded-lg font-mono text-[10px] font-bold bg-[#1565C0] text-white">
+        <span
+          className={`px-2 py-0.5 rounded-lg font-mono text-[10px] font-bold ${
+            isLight ? "bg-[#123D78] text-white" : "bg-[#1565C0] text-white"
+          }`}
+        >
           Page {citation.page_num}
         </span>
-        {similarityPct > 0 && (
-          <span className="text-[10px] text-[#90CAF9] font-mono">{similarityPct}%</span>
+        {showCalibratedScore && (
+          <span
+            title={`Calibrated relevance score: ${similarityPct}%`}
+            className={`text-[10px] font-mono ${isLight ? "text-[#1769C2]" : "text-[#90CAF9]"}`}
+          >
+            {similarityPct}%
+          </span>
         )}
       </button>
 

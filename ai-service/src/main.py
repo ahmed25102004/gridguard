@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import shutil
 from contextlib import asynccontextmanager
@@ -15,12 +16,55 @@ from .prompts.qa_prompt import (
     generate_grounded_answer,
     resolve_search_query_and_language,
 )
+from .rag.citation_engine import calibrate_hybrid_similarity
+from .rag.hybrid_search import HybridRetriever
+from .rag.provenance_tracker import ProvenanceTracker
+from .rag.query_understanding import understand_query
+from .rag.relevance_validator import validate_retrieval_relevance
 from .schemas.document import (
+    Citation,
     IngestResponse,
     QueryRequest,
     QueryResponse,
 )
 from .vector_store import VectorStoreManager, get_vector_store
+
+
+_runtime_lock_state = {
+    "store_key": None,
+    "chunk_count": -1,
+    "retriever": None,
+    "tracker": ProvenanceTracker(verify_excerpt_in_page=True),
+}
+
+
+def _sync_rag_runtime(vstore: VectorStoreManager, force: bool = False):
+    """
+    Keep cached HybridRetriever and ProvenanceTracker (with excerpt verification)
+    in sync with the active VectorStoreManager, including isolated pytest stores.
+    """
+    store_key = (str(vstore.persist_directory), str(vstore.collection_name))
+    current_count = vstore.count()
+    if (
+        force
+        or _runtime_lock_state["store_key"] != store_key
+        or _runtime_lock_state["chunk_count"] != current_count
+        or _runtime_lock_state["retriever"] is None
+    ):
+        tracker = ProvenanceTracker(verify_excerpt_in_page=True)
+        tracker.register_from_vector_store(vstore, include_page_texts=True)
+        retriever = HybridRetriever(vector_store=vstore, auto_sync_bm25=True)
+        _runtime_lock_state["store_key"] = store_key
+        _runtime_lock_state["chunk_count"] = current_count
+        _runtime_lock_state["retriever"] = retriever
+        _runtime_lock_state["tracker"] = tracker
+    return _runtime_lock_state["retriever"], _runtime_lock_state["tracker"]
+
+
+def get_provenance_tracker() -> ProvenanceTracker:
+    """Return shared OEM document page index tracker synced with active vector store."""
+    _, tracker = _sync_rag_runtime(get_vector_store())
+    return tracker
 
 
 @asynccontextmanager
@@ -32,8 +76,19 @@ async def lifespan(app: FastAPI):
     os.makedirs(settings.CHROMA_PERSIST_DIR, exist_ok=True)
     os.makedirs(settings.MANUALS_DIR, exist_ok=True)
     os.makedirs(settings.IMAGES_DIR, exist_ok=True)
-    # Warm up vector store instance
-    get_vector_store()
+    # Warm up vector store, ONNX embedder, hybrid BM25+dense retriever, and OEM registry
+    vstore = get_vector_store()
+    try:
+        vstore.embedder.embed_query("transformer warmup")
+    except Exception:
+        pass
+    if settings.GEMINI_API_KEY:
+        try:
+            import google.generativeai as genai
+            genai.configure(api_key=settings.GEMINI_API_KEY)
+        except Exception:
+            pass
+    _sync_rag_runtime(vstore, force=True)
     yield
 
 
@@ -165,20 +220,55 @@ async def ingest_manual(
             ),
         )
 
-    # 4. Save the catalog / manual PDF file to data/manuals/
+    # 4. Save the catalog / manual PDF file to data/manuals/ and upsert catalog metadata
     os.makedirs(settings.MANUALS_DIR, exist_ok=True)
-    safe_filename = f"{manual_id.strip()}_{os.path.basename(filename)}"
+    clean_manual_id = manual_id.strip()
+    clean_asset_type = asset_type.strip()
+    clean_manufacturer = manufacturer.strip()
+    safe_filename = f"{clean_manual_id}_{os.path.basename(filename)}"
     saved_file_path = os.path.join(settings.MANUALS_DIR, safe_filename)
     try:
         with open(saved_file_path, "wb") as f_out:
             f_out.write(content)
+        catalog_path = os.path.join(settings.MANUALS_DIR, "oem_catalog.json")
+        catalog_data = {"oems": []}
+        if os.path.isfile(catalog_path):
+            try:
+                with open(catalog_path, "r", encoding="utf-8") as cf:
+                    loaded = json.load(cf)
+                if isinstance(loaded, dict) and isinstance(loaded.get("oems"), list):
+                    catalog_data = loaded
+            except Exception:
+                catalog_data = {"oems": []}
+
+        entry = {
+            "manual_id": clean_manual_id,
+            "oem": clean_manufacturer,
+            "equipment_type": clean_asset_type,
+            "model_name": f"{clean_manufacturer} {clean_asset_type}",
+            "voltage_class": version.strip() if version and version.strip() else None,
+            "file_name": safe_filename,
+            "document_name": os.path.basename(filename),
+            "total_pages": total_pages,
+        }
+        existing_list = [
+            item
+            for item in catalog_data["oems"]
+            if str(item.get("file_name") or "").lower() != safe_filename.lower()
+            and str(item.get("manual_id") or "").upper() != clean_manual_id.upper()
+        ]
+        existing_list.append(entry)
+        catalog_data["oems"] = existing_list
+        with open(catalog_path, "w", encoding="utf-8") as cf:
+            json.dump(catalog_data, cf, indent=2, ensure_ascii=False)
     except Exception:
         # If disk write fails, continue with vector ingestion
         saved_file_path = None
 
-    # 5. Store in ChromaDB persistent vector collection
+    # 5. Store in ChromaDB persistent vector collection and sync hybrid + provenance indexes
     vstore = get_vector_store()
     chunks_stored = vstore.add_chunks(all_chunks)
+    _sync_rag_runtime(vstore, force=True)
 
     return IngestResponse(
         status="success",
@@ -224,6 +314,29 @@ def list_archived_manuals():
     return {"manuals": files, "count": len(files)}
 
 
+def _normalize_filter_value(field: str, value: str) -> str:
+    """Align SQLite/UI asset metadata casing with lowercase OEM ChromaDB tags."""
+    clean = value.strip()
+    low = clean.lower()
+    if field == "asset_type":
+        if "transformer" in low:
+            return "transformer"
+        if any(k in low for k in ("switchgear", "gis", "rmu", "breaker", "switchboard")):
+            return "switchgear"
+        return low
+    if field == "manufacturer":
+        mfr_map = {
+            "abb": "ABB",
+            "siemens": "Siemens",
+            "schneider": "Schneider Electric",
+            "schneider electric": "Schneider Electric",
+            "ge": "GE",
+            "hitachi": "Hitachi",
+        }
+        return mfr_map.get(low, clean)
+    return clean
+
+
 @app.post(
     "/query",
     response_model=QueryResponse,
@@ -232,31 +345,148 @@ def list_archived_manuals():
 )
 def query_knowledge_base(request: QueryRequest):
     """
-    Query the ingested equipment manuals using cosine distance similarity search.
-    Enforces strict grounding and returns citations with exact document names and page numbers.
+    Query the ingested equipment manuals via Intent Understanding, Hybrid Search (Vector + BM25 RRF),
+    Intent-Aware Reranking, Retrieval Relevance Validation, Retry/Reformulation, and Grounded Synthesis.
     """
     vstore = get_vector_store()
 
-    # Build metadata filter if specified
+    # Build metadata filter if specified, aligning casing with indexed OEM manual tags
     filter_dict = {}
     if request.manual_id:
-        filter_dict["manual_id"] = request.manual_id
+        filter_dict["manual_id"] = request.manual_id.strip()
     if request.manufacturer:
-        filter_dict["manufacturer"] = request.manufacturer
+        filter_dict["manufacturer"] = _normalize_filter_value("manufacturer", request.manufacturer)
     if request.asset_type:
-        filter_dict["asset_type"] = request.asset_type
+        filter_dict["asset_type"] = _normalize_filter_value("asset_type", request.asset_type)
 
-    search_query, output_language = resolve_search_query_and_language(
+    qu = understand_query(
         query=request.query,
         previous_query=request.previous_query,
         language=request.language,
+        manufacturer=filter_dict.get("manufacturer"),
+        asset_type=filter_dict.get("asset_type"),
     )
+    search_query = qu.primary_search_query or request.query
+    output_language = qu.language
 
-    citations = vstore.similarity_search(
-        query=search_query,
-        top_k=request.top_k,
-        filter_dict=filter_dict if filter_dict else None,
-    )
+    retriever, tracker = _sync_rag_runtime(vstore)
+    relevance_report = None
+    had_raw_candidates = False
+    citations = []
+
+    def _run_hybrid_once(active_q: str, active_filter: Optional[dict]):
+        nonlocal had_raw_candidates
+        effective_filter = dict(active_filter) if active_filter else {}
+        if qu.requested_page is not None:
+            effective_filter["page_num"] = qu.requested_page
+
+        res = retriever.search(
+            query=active_q,
+            top_k=max(request.top_k, 8),
+            filter_dict=effective_filter if effective_filter else None,
+            candidate_multiplier=4,
+        )
+        if not res.results and "asset_type" in effective_filter and (
+            "manufacturer" in effective_filter or "manual_id" in effective_filter
+        ):
+            relaxed = {k: v for k, v in effective_filter.items() if k != "asset_type"}
+            res = retriever.search(
+                query=active_q,
+                top_k=max(request.top_k, 8),
+                filter_dict=relaxed if relaxed else None,
+                candidate_multiplier=4,
+            )
+        if res.results:
+            had_raw_candidates = True
+        reranked = retriever.rerank_for_intent(
+            res.results,
+            qu,
+            min_relevance_score=settings.RELEVANCE_THRESHOLD,
+        )
+        # Preserve table chunks ahead of narrative duplicates when an explicit table/page is requested
+        if qu.requested_page is not None and qu.requests_table:
+            reranked.sort(
+                key=lambda hit: (
+                    1 if int(hit.metadata.get("page_num") or 0) == qu.requested_page else 0,
+                    1 if hit.metadata.get("has_table") else 0,
+                ),
+                reverse=True,
+            )
+        return validate_retrieval_relevance(
+            reranked,
+            qu,
+            min_relevance_score=settings.RELEVANCE_THRESHOLD,
+        )
+
+    if settings.USE_HYBRID_SEARCH and vstore.count() > 0:
+        relevant_hits, _rejected, relevance_report = _run_hybrid_once(search_query, filter_dict)
+
+        # Retry with query reformulations when initial retrieval lacked topic relevance
+        if not relevance_report.has_relevant_evidence:
+            for retry_q in qu.reformulated_queries[: settings.MAX_RETRIEVAL_RETRIES]:
+                r_hits, _r_rej, r_report = _run_hybrid_once(retry_q, filter_dict)
+                if r_report.has_relevant_evidence:
+                    relevant_hits = r_hits
+                    relevance_report = r_report
+                    search_query = retry_q
+                    break
+
+        citations = [
+            Citation(
+                document_name=str(hit.metadata.get("document_name") or hit.metadata.get("filename") or "Unknown"),
+                manual_id=str(hit.metadata.get("manual_id") or "UNKNOWN"),
+                manufacturer=str(hit.metadata.get("manufacturer") or "Unknown"),
+                asset_type=str(hit.metadata.get("asset_type") or "electrical_equipment"),
+                page_num=int(hit.metadata.get("page_num") or 1),
+                similarity_score=calibrate_hybrid_similarity(
+                    dense_score=hit.dense_score,
+                    bm25_score=hit.bm25_score,
+                    query=search_query,
+                    excerpt=hit.text,
+                    metadata_text=" ".join(
+                        str(hit.metadata.get(k) or "")
+                        for k in ("manufacturer", "document_name", "asset_type", "manual_id")
+                    ),
+                    topic_synonyms=qu.synonym_expansions,
+                ),
+                relevance_score=next(
+                    (
+                        a.relevance_score
+                        for a in relevance_report.assessments
+                        if a.chunk_id == hit.chunk_id
+                    ),
+                    None,
+                )
+                if relevance_report
+                else None,
+                verified=True,
+                excerpt=hit.text,
+                images=[],
+            )
+            for hit in relevant_hits[: request.top_k]
+        ]
+    else:
+        raw_citations = vstore.similarity_search(
+            query=search_query,
+            top_k=max(request.top_k, 8),
+            filter_dict=filter_dict if filter_dict else None,
+        )
+        if not raw_citations and "asset_type" in filter_dict and (
+            "manufacturer" in filter_dict or "manual_id" in filter_dict
+        ):
+            relaxed_filter = {k: v for k, v in filter_dict.items() if k != "asset_type"}
+            raw_citations = vstore.similarity_search(
+                query=search_query,
+                top_k=max(request.top_k, 8),
+                filter_dict=relaxed_filter if relaxed_filter else None,
+            )
+        had_raw_candidates = len(raw_citations) > 0
+        rel_hits, _rej, relevance_report = validate_retrieval_relevance(
+            raw_citations,
+            qu,
+            min_relevance_score=settings.RELEVANCE_THRESHOLD,
+        )
+        citations = rel_hits[: request.top_k]
 
     return generate_grounded_answer(
         query=request.query,
@@ -264,7 +494,34 @@ def query_knowledge_base(request: QueryRequest):
         similarity_threshold=settings.SIMILARITY_THRESHOLD,
         search_query=search_query,
         output_language=output_language,
+        provenance_tracker=tracker,
+        query_understanding=qu,
+        relevance_report=relevance_report,
+        had_raw_candidates=had_raw_candidates,
     )
+
+
+@app.get(
+    "/provenance/summary",
+    summary="OEM Document Page Index & Provenance Audit Summary",
+    tags=["RAG Query"],
+)
+def provenance_summary():
+    """Return registered OEM manuals, valid page counts, and query verification summary."""
+    tracker = get_provenance_tracker()
+    return {
+        "audit": tracker.get_audit_summary(),
+        "manuals": [
+            {
+                "manual_id": m.manual_id,
+                "filename": m.filename,
+                "manufacturer": m.manufacturer,
+                "total_pages": m.total_pages,
+                "indexed_pages": len(m.valid_pages),
+            }
+            for m in tracker.list_manuals()
+        ],
+    }
 
 
 @app.delete(
@@ -278,8 +535,9 @@ def delete_manual_endpoint(manual_id: str):
     """
     vstore = get_vector_store()
     vstore.delete_manual(manual_id)
+    _sync_rag_runtime(vstore, force=True)
 
-    # Clean up physical catalog PDF file from manuals directory
+    # Clean up physical catalog PDF file and metadata entry from manuals directory
     if os.path.exists(settings.MANUALS_DIR):
         for f_name in os.listdir(settings.MANUALS_DIR):
             if f_name.startswith(f"{manual_id.strip()}_"):
@@ -287,6 +545,21 @@ def delete_manual_endpoint(manual_id: str):
                     os.remove(os.path.join(settings.MANUALS_DIR, f_name))
                 except OSError:
                     pass
+        catalog_path = os.path.join(settings.MANUALS_DIR, "oem_catalog.json")
+        if os.path.isfile(catalog_path):
+            try:
+                with open(catalog_path, "r", encoding="utf-8") as cf:
+                    loaded = json.load(cf)
+                if isinstance(loaded, dict) and isinstance(loaded.get("oems"), list):
+                    loaded["oems"] = [
+                        item
+                        for item in loaded["oems"]
+                        if str(item.get("manual_id") or "").upper() != manual_id.strip().upper()
+                    ]
+                    with open(catalog_path, "w", encoding="utf-8") as cf:
+                        json.dump(loaded, cf, indent=2, ensure_ascii=False)
+            except Exception:
+                pass
 
     # Clean up extracted diagrams and images for this manual
     manual_img_dir = os.path.join(settings.IMAGES_DIR, manual_id.strip())

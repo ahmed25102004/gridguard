@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -10,14 +11,22 @@ import httpx
 from sqlalchemy.orm import Session
 
 from ..models.asset import Asset
+from ..models.chat_session import ChatSession
 from ..models.qa_log import QALog
 from ..models.user import User
 from ..schemas.ai_assistant import (
     AssistantQueryRequest,
     AssistantQueryResponse,
+    ChatSessionCreateRequest,
+    ChatSessionDetailResponse,
+    ChatSessionSummaryResponse,
     CitationBadgeData,
+    ManualCatalogEntry,
+    ManualIngestResponse,
     QALogResponse,
 )
+
+DEFAULT_CHAT_TITLE = "New Maintenance Chat"
 
 
 AI_SERVICE_BASE_URL = os.getenv("AI_SERVICE_URL", "http://127.0.0.1:8001").rstrip("/")
@@ -134,6 +143,14 @@ class AIProxyService:
             except (TypeError, ValueError):
                 sim = 0.0
 
+            raw_rel = item.get("relevance_score")
+            rel_score: Optional[float] = None
+            if raw_rel is not None:
+                try:
+                    rel_score = round(max(0.0, min(1.0, float(raw_rel))), 4)
+                except (TypeError, ValueError):
+                    rel_score = None
+
             raw_images = item.get("images")
             images = [str(img) for img in raw_images] if isinstance(raw_images, list) else []
 
@@ -145,11 +162,80 @@ class AIProxyService:
                     asset_type=str(item.get("asset_type") or "Equipment"),
                     page_num=page_num,
                     similarity_score=round(sim, 4),
+                    relevance_score=rel_score,
+                    verified=bool(item.get("verified", True)),
                     excerpt=str(item.get("excerpt") or ""),
                     images=images,
                 )
             )
         return normalized
+
+    @staticmethod
+    def _build_session_title(raw_query: str) -> str:
+        """Derive a concise, readable chat title from the user's opening prompt."""
+        clean = " ".join((raw_query or "").split()).strip()
+        if not clean:
+            return DEFAULT_CHAT_TITLE
+        return clean if len(clean) <= 64 else f"{clean[:61].rstrip()}..."
+
+    @staticmethod
+    def _to_qa_log_response(entry: QALog) -> QALogResponse:
+        parsed = AIProxyService._normalize_citations(entry.parsed_citations())
+        resolved_status = getattr(entry, "verification_status", None) or (
+            "Verified Manual Answer" if entry.is_grounded else "Insufficient Evidence"
+        )
+        return QALogResponse(
+            id=entry.id,
+            user_id=entry.user_id,
+            session_id=entry.session_id,
+            asset_id=entry.asset_id,
+            query=entry.query,
+            ai_response=entry.ai_response,
+            citations=parsed,
+            is_grounded=entry.is_grounded and resolved_status == "Verified Manual Answer",
+            verification_status=resolved_status,
+            status_reason=getattr(entry, "status_reason", None),
+            max_similarity=entry.max_similarity,
+            latency_ms=entry.latency_ms,
+            timestamp=entry.timestamp,
+        )
+
+    @staticmethod
+    def _to_session_summary(session: ChatSession) -> ChatSessionSummaryResponse:
+        msgs = list(session.messages or [])
+        last_query = msgs[-1].query if msgs else None
+        return ChatSessionSummaryResponse(
+            id=session.id,
+            user_id=session.user_id,
+            asset_id=session.asset_id,
+            title=session.title,
+            message_count=len(msgs),
+            last_query=last_query,
+            created_at=session.created_at,
+            updated_at=session.updated_at,
+        )
+
+    @staticmethod
+    def _get_owned_session(
+        db: Session,
+        current_user: User,
+        session_id: int,
+    ) -> ChatSession:
+        """Strictly verify that the requested session exists and belongs to current_user."""
+        session = (
+            db.query(ChatSession)
+            .filter(
+                ChatSession.id == session_id,
+                ChatSession.user_id == current_user.id,
+            )
+            .first()
+        )
+        if session is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Chat session id={session_id} not found.",
+            )
+        return session
 
     async def query_assistant(
         self,
@@ -158,27 +244,50 @@ class AIProxyService:
         request: AssistantQueryRequest,
     ) -> AssistantQueryResponse:
         """
-        Validate optional asset linkage, forward sanitized query to AI microservice,
-        persist QALog audit record, and return grounded response with citations.
+        Validate optional asset & session linkage, forward sanitized query to AI
+        microservice, persist QALog inside the user's ChatSession, and return citations.
         """
         t0 = time.perf_counter()
 
+        session: Optional[ChatSession] = None
+        if request.session_id is not None:
+            session = self._get_owned_session(db, current_user, request.session_id)
+
+        effective_asset_id = request.asset_id if request.asset_id is not None else (
+            session.asset_id if session is not None else None
+        )
         asset: Optional[Asset] = None
-        if request.asset_id is not None:
-            asset = db.query(Asset).filter(Asset.id == request.asset_id).first()
-            if asset is None:
+        if effective_asset_id is not None:
+            asset = db.query(Asset).filter(Asset.id == effective_asset_id).first()
+            if asset is None and request.asset_id is not None:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"Asset with id={request.asset_id} not found.",
                 )
+            user_role = getattr(current_user.role, "name", None)
+            user_substation_id = getattr(current_user, "substation_id", None)
+            if (
+                asset is not None
+                and user_role not in {"Admin", "SuperAdmin"}
+                and user_substation_id is not None
+                and asset.substation_id != user_substation_id
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Tenant violation: Cannot query AI assistant for assets outside assigned substation.",
+                )
+
+        effective_previous_query = request.previous_query
+        if not effective_previous_query and session is not None and session.messages:
+            effective_previous_query = session.messages[-1].query
 
         # Build upstream AI microservice payload (respecting user overrides or asset context)
         upstream_payload: Dict[str, Any] = {
             "query": request.query,
             "top_k": request.top_k,
         }
-        if request.previous_query:
-            upstream_payload["previous_query"] = request.previous_query
+        if effective_previous_query:
+            upstream_payload["previous_query"] = effective_previous_query
         if request.language:
             upstream_payload["language"] = request.language
         if request.manual_id:
@@ -194,7 +303,15 @@ class AIProxyService:
 
         citations = self._normalize_citations(ai_data.get("citations"))
         answer_text = str(ai_data.get("answer") or "").strip()
-        is_grounded = bool(ai_data.get("is_grounded", len(citations) > 0))
+        raw_is_grounded = bool(ai_data.get("is_grounded", len(citations) > 0))
+        verification_status = str(
+            ai_data.get("verification_status")
+            or ("Verified Manual Answer" if raw_is_grounded else "Insufficient Evidence")
+        ).strip()
+        status_reason = ai_data.get("status_reason")
+        if status_reason is not None:
+            status_reason = str(status_reason).strip() or None
+        is_grounded = verification_status == "Verified Manual Answer" and raw_is_grounded
         try:
             max_similarity = float(ai_data.get("max_similarity", 0.0))
         except (TypeError, ValueError):
@@ -202,31 +319,149 @@ class AIProxyService:
 
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
+        if session is None:
+            session = ChatSession(
+                user_id=current_user.id,
+                asset_id=asset.id if asset else None,
+                title=self._build_session_title(request.query),
+            )
+            db.add(session)
+            db.flush()
+        else:
+            if session.title == DEFAULT_CHAT_TITLE:
+                session.title = self._build_session_title(request.query)
+            if request.asset_id is not None and asset is not None:
+                session.asset_id = asset.id
+            session.updated_at = datetime.now(timezone.utc)
+
         qa_log = QALog(
             user_id=current_user.id,
+            session_id=session.id,
             asset_id=asset.id if asset else None,
             query=request.query,
             ai_response=answer_text,
             citations_json=json.dumps([c.model_dump() for c in citations]),
             is_grounded=is_grounded,
+            verification_status=verification_status,
+            status_reason=status_reason,
             max_similarity=max_similarity,
             latency_ms=latency_ms,
         )
         db.add(qa_log)
         db.commit()
         db.refresh(qa_log)
+        db.refresh(session)
 
         return AssistantQueryResponse(
             log_id=qa_log.id,
+            session_id=session.id,
+            session_title=session.title,
             query=qa_log.query,
             answer=qa_log.ai_response,
             citations=citations,
             is_grounded=qa_log.is_grounded,
+            verification_status=qa_log.verification_status,
+            status_reason=qa_log.status_reason,
             max_similarity=qa_log.max_similarity,
             asset_id=qa_log.asset_id,
             latency_ms=latency_ms,
             timestamp=qa_log.timestamp,
         )
+
+    @staticmethod
+    def list_sessions(
+        db: Session,
+        current_user: User,
+        asset_id: Optional[int] = None,
+        limit: int = 50,
+    ) -> List[ChatSessionSummaryResponse]:
+        """List saved chats owned strictly by current_user ordered by most recently active."""
+        query = db.query(ChatSession).filter(ChatSession.user_id == current_user.id)
+        if asset_id is not None:
+            query = query.filter(ChatSession.asset_id == asset_id)
+        sessions = (
+            query.order_by(ChatSession.updated_at.desc(), ChatSession.id.desc())
+            .limit(limit)
+            .all()
+        )
+        return [AIProxyService._to_session_summary(s) for s in sessions]
+
+    @staticmethod
+    def create_session(
+        db: Session,
+        current_user: User,
+        request: ChatSessionCreateRequest,
+    ) -> ChatSessionSummaryResponse:
+        """Explicitly create a blank saved chat session for current_user."""
+        if request.asset_id is not None:
+            asset = db.query(Asset).filter(Asset.id == request.asset_id).first()
+            if asset is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Asset with id={request.asset_id} not found.",
+                )
+            user_role = getattr(current_user.role, "name", None)
+            user_substation_id = getattr(current_user, "substation_id", None)
+            if (
+                user_role not in {"Admin", "SuperAdmin"}
+                and user_substation_id is not None
+                and asset.substation_id != user_substation_id
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Tenant violation: Cannot bind chat session to assets outside assigned substation.",
+                )
+
+        session = ChatSession(
+            user_id=current_user.id,
+            asset_id=request.asset_id,
+            title=request.title or DEFAULT_CHAT_TITLE,
+        )
+        db.add(session)
+        db.commit()
+        db.refresh(session)
+        return AIProxyService._to_session_summary(session)
+
+    @staticmethod
+    def get_session_detail(
+        db: Session,
+        current_user: User,
+        session_id: int,
+    ) -> ChatSessionDetailResponse:
+        """Return one owned chat session and its chronological message history."""
+        session = AIProxyService._get_owned_session(db, current_user, session_id)
+        summary = AIProxyService._to_session_summary(session)
+        ordered_msgs = sorted(session.messages, key=lambda m: m.id)
+        return ChatSessionDetailResponse(
+            **summary.model_dump(),
+            messages=[AIProxyService._to_qa_log_response(m) for m in ordered_msgs],
+        )
+
+    @staticmethod
+    def rename_session(
+        db: Session,
+        current_user: User,
+        session_id: int,
+        title: str,
+    ) -> ChatSessionSummaryResponse:
+        """Rename a chat session owned by current_user."""
+        session = AIProxyService._get_owned_session(db, current_user, session_id)
+        session.title = title
+        session.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(session)
+        return AIProxyService._to_session_summary(session)
+
+    @staticmethod
+    def delete_session(
+        db: Session,
+        current_user: User,
+        session_id: int,
+    ) -> None:
+        """Delete a chat session (and cascade its messages) owned by current_user."""
+        session = AIProxyService._get_owned_session(db, current_user, session_id)
+        db.delete(session)
+        db.commit()
 
     @staticmethod
     def list_history(
@@ -235,35 +470,20 @@ class AIProxyService:
         asset_id: Optional[int] = None,
         limit: int = 50,
     ) -> List[QALogResponse]:
-        """Return Q&A audit trail scoped by user role (Admins/Engineers see all, Technicians see own)."""
+        """Return Q&A logs: Admins (or explicit audit:read permission) see all; Engineers/Technicians see own logs only."""
         query = db.query(QALog)
         user_role = getattr(current_user.role, "name", None)
-        if user_role not in ("Admin", "Engineer"):
+        perm_names = {
+            p.name for p in (getattr(current_user.role, "permissions", None) or [])
+        }
+        if user_role not in ("Admin", "SuperAdmin") and "audit:read" not in perm_names:
             query = query.filter(QALog.user_id == current_user.id)
 
         if asset_id is not None:
             query = query.filter(QALog.asset_id == asset_id)
 
         logs = query.order_by(QALog.timestamp.desc(), QALog.id.desc()).limit(limit).all()
-
-        results: List[QALogResponse] = []
-        for entry in logs:
-            parsed = AIProxyService._normalize_citations(entry.parsed_citations())
-            results.append(
-                QALogResponse(
-                    id=entry.id,
-                    user_id=entry.user_id,
-                    asset_id=entry.asset_id,
-                    query=entry.query,
-                    ai_response=entry.ai_response,
-                    citations=parsed,
-                    is_grounded=entry.is_grounded,
-                    max_similarity=entry.max_similarity,
-                    latency_ms=entry.latency_ms,
-                    timestamp=entry.timestamp,
-                )
-            )
-        return results
+        return [AIProxyService._to_qa_log_response(entry) for entry in logs]
 
     @staticmethod
     def resolve_local_manual_pdf(document_name: str) -> Tuple[bytes, str]:
@@ -295,7 +515,126 @@ class AIProxyService:
             if resolved.is_file() and base_dir in resolved.parents:
                 return resolved.read_bytes(), clean_name
 
+        # Fallback for ingested files stored as "{manual_id}_{document_name}"
+        for candidate in base_dir.rglob(f"*_{clean_name}"):
+            resolved = candidate.resolve()
+            if resolved.is_file() and base_dir in resolved.parents:
+                return resolved.read_bytes(), clean_name
+
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Manual '{clean_name}' is not available in the catalog.",
+        )
+
+    @staticmethod
+    def list_archived_manuals() -> List[ManualCatalogEntry]:
+        """List all real archived OEM PDF manuals enriched with catalog metadata."""
+        base_dir = DEFAULT_LOCAL_MANUALS_DIR.resolve()
+        if not base_dir.exists():
+            return []
+
+        catalog_by_file: Dict[str, Dict[str, Any]] = {}
+        catalog_path = base_dir / "oem_catalog.json"
+        if catalog_path.is_file():
+            try:
+                raw = json.loads(catalog_path.read_text(encoding="utf-8"))
+                for item in raw.get("oems", []):
+                    fname = str(item.get("file_name") or "").strip()
+                    doc_name = str(item.get("document_name") or "").strip()
+                    if fname:
+                        catalog_by_file[fname.lower()] = item
+                    if doc_name:
+                        catalog_by_file[doc_name.lower()] = item
+            except Exception:
+                pass
+
+        entries: List[ManualCatalogEntry] = []
+        for pdf_path in sorted(base_dir.rglob("*.pdf")):
+            if not pdf_path.is_file():
+                continue
+            fname = pdf_path.name
+            meta = catalog_by_file.get(fname.lower(), {})
+            parent_oem = (
+                pdf_path.parent.name
+                if pdf_path.parent != base_dir
+                else fname.split("_")[0]
+            )
+            inferred_id = fname.rsplit(".", 1)[0].upper()
+            entries.append(
+                ManualCatalogEntry(
+                    filename=fname,
+                    manual_id=str(meta.get("manual_id") or inferred_id),
+                    manufacturer=str(meta.get("oem") or parent_oem or "OEM"),
+                    asset_type=str(meta.get("equipment_type") or "Substation Equipment"),
+                    model_name=meta.get("model_name"),
+                    voltage_class=meta.get("voltage_class"),
+                    size_bytes=pdf_path.stat().st_size,
+                    status="available",
+                )
+            )
+        return entries
+
+    async def ingest_manual_pdf(
+        self,
+        *,
+        filename: str,
+        content: bytes,
+        manual_id: str,
+        asset_type: str,
+        manufacturer: str,
+        version: Optional[str] = None,
+    ) -> ManualIngestResponse:
+        """Forward uploaded PDF manual to AI microservice /ingest/manual for PyMuPDF + Chroma indexing."""
+        target_url = f"{self.ai_service_url}/ingest/manual"
+        files = {"file": (filename, content, "application/pdf")}
+        data = {
+            "manual_id": manual_id.strip(),
+            "asset_type": asset_type.strip(),
+            "manufacturer": manufacturer.strip(),
+        }
+        if version and version.strip():
+            data["version"] = version.strip()
+
+        timeout_cfg = httpx.Timeout(60.0)
+        try:
+            if self._injected_client is not None:
+                response = await self._injected_client.post(
+                    target_url, data=data, files=files, timeout=timeout_cfg
+                )
+            else:
+                async with httpx.AsyncClient(timeout=timeout_cfg) as client:
+                    response = await client.post(target_url, data=data, files=files)
+        except httpx.TimeoutException as exc:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="Manual ingestion timed out while indexing PDF chunks.",
+            ) from exc
+        except httpx.RequestError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="AI microservice is unreachable for PDF manual ingestion.",
+            ) from exc
+
+        if response.status_code >= 400:
+            detail_msg = "PDF manual ingestion failed."
+            try:
+                err_body = response.json()
+                if isinstance(err_body.get("detail"), str):
+                    detail_msg = err_body["detail"]
+            except Exception:
+                pass
+            raise HTTPException(status_code=response.status_code, detail=detail_msg)
+
+        payload = response.json()
+        return ManualIngestResponse(
+            status=str(payload.get("status", "success")),
+            manual_id=str(payload.get("manual_id", manual_id)),
+            document_name=str(payload.get("document_name", filename)),
+            asset_type=str(payload.get("asset_type", asset_type)),
+            manufacturer=str(payload.get("manufacturer", manufacturer)),
+            total_pages=int(payload.get("total_pages", 0)),
+            chunks_ingested=int(payload.get("chunks_ingested", 0)),
+            images_extracted=int(payload.get("images_extracted", 0)),
+            tables_extracted=int(payload.get("tables_extracted", 0)),
+            message=str(payload.get("message", "Manual indexed successfully.")),
         )

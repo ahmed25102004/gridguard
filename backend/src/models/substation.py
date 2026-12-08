@@ -63,6 +63,7 @@ class Substation(Base):
     # Relationships
     created_by: Mapped[Optional["User"]] = relationship(
         "User",
+        foreign_keys=[created_by_id],
         back_populates="substations",
     )
     geo_location: Mapped[Optional["Location"]] = relationship(

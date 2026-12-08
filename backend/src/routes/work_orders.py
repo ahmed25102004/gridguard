@@ -1,11 +1,12 @@
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..helpers.auth import get_current_user
 from ..models.user import User
+from ..models.work_order import WorkOrder
 from ..schemas.work_order import (
     OutageCause,
     WorkOrderAssign,
@@ -16,9 +17,30 @@ from ..schemas.work_order import (
     WorkOrderStatusUpdate,
     WorkOrderWithDispatchResponse,
 )
+from ..services.audit_service import extract_client_ip, record_audit_event
 from ..services.work_order_service import WorkOrderService
+from .assets import _get_user_substation_scope
 
 router = APIRouter(prefix="/work-orders", tags=["Work Orders"])
+
+
+def _wo_snapshot(wo: WorkOrder) -> Dict[str, Any]:
+    return {
+        "title": wo.title,
+        "status": wo.status,
+        "priority": wo.priority,
+        "equipment_id": wo.equipment_id,
+        "asset_id": wo.asset_id,
+        "substation_id": wo.substation_id,
+        "assigned_to_id": wo.assigned_to_id,
+        "resolution_notes": wo.resolution_notes,
+    }
+
+
+def _get_technician_scope(user: User) -> Optional[int]:
+    """Technicians may only view and execute work orders assigned to themselves."""
+    role_name = getattr(user.role, "name", None)
+    return user.id if role_name == "Technician" else None
 
 
 def require_roles(allowed_roles: List[str]):
@@ -50,14 +72,28 @@ def require_roles(allowed_roles: List[str]):
 )
 def create_work_order(
     payload: WorkOrderCreate,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles(["Admin", "Engineer"])),
 ):
-    return WorkOrderService.create_work_order(
+    wo = WorkOrderService.create_work_order(
         db=db,
         payload=payload,
         creator=current_user,
+        scoped_substation_id=_get_user_substation_scope(current_user),
     )
+    record_audit_event(
+        db,
+        user_id=current_user.id,
+        action_type="WORK_ORDER_CREATE",
+        asset_id=wo.asset_id,
+        substation_id=wo.substation_id,
+        work_order_id=wo.id,
+        ip_address=extract_client_ip(request),
+        after_values=_wo_snapshot(wo),
+        details=f"Created work order #{wo.id}: {wo.title}",
+    )
+    return wo
 
 
 @router.get(
@@ -72,6 +108,7 @@ def list_work_orders(
     outage_cause: Optional[OutageCause] = Query(None, description="Filter by outage root cause"),
     substation_id: Optional[int] = Query(None, description="Filter by substation ID"),
     assigned_to_id: Optional[int] = Query(None, description="Filter by assigned technician user ID"),
+    equipment_id: Optional[str] = Query(None, description="Filter by equipment asset code (e.g. AST-TRF-001)"),
     skip: int = Query(0, ge=0, description="Pagination offset"),
     limit: int = Query(100, ge=1, le=500, description="Pagination page size"),
     db: Session = Depends(get_db),
@@ -84,8 +121,11 @@ def list_work_orders(
         outage_cause_filter=outage_cause.value if outage_cause else None,
         substation_id=substation_id,
         assigned_to_id=assigned_to_id,
+        equipment_id=equipment_id,
         skip=skip,
         limit=limit,
+        scoped_substation_id=_get_user_substation_scope(current_user),
+        assignee_only_user_id=_get_technician_scope(current_user),
     )
 
 
@@ -100,7 +140,12 @@ def get_work_order(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return WorkOrderService.get_work_order_by_id(db=db, work_order_id=work_order_id)
+    return WorkOrderService.get_work_order_by_id(
+        db=db,
+        work_order_id=work_order_id,
+        scoped_substation_id=_get_user_substation_scope(current_user),
+        assignee_only_user_id=_get_technician_scope(current_user),
+    )
 
 
 @router.post(
@@ -112,14 +157,34 @@ def get_work_order(
 def assign_technician(
     work_order_id: int,
     payload: WorkOrderAssign,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles(["Admin", "Engineer"])),
 ):
+    scope = _get_user_substation_scope(current_user)
+    before_wo = _wo_snapshot(
+        WorkOrderService.get_work_order_by_id(
+            db=db, work_order_id=work_order_id, scoped_substation_id=scope
+        )
+    )
     work_order, notification = WorkOrderService.assign_technician(
         db=db,
         work_order_id=work_order_id,
         payload=payload,
         assigner=current_user,
+        scoped_substation_id=scope,
+    )
+    record_audit_event(
+        db,
+        user_id=current_user.id,
+        action_type="WORK_ORDER_ASSIGN",
+        asset_id=work_order.asset_id,
+        substation_id=work_order.substation_id,
+        work_order_id=work_order.id,
+        ip_address=extract_client_ip(request),
+        before_values=before_wo,
+        after_values=_wo_snapshot(work_order),
+        details=f"Assigned work order #{work_order.id} to user #{payload.technician_id}",
     )
     return WorkOrderWithDispatchResponse(
         work_order=WorkOrderResponse.model_validate(work_order),
@@ -136,12 +201,38 @@ def assign_technician(
 def update_status(
     work_order_id: int,
     payload: WorkOrderStatusUpdate,
+    request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    return WorkOrderService.update_status(
+    scope = _get_user_substation_scope(current_user)
+    tech_scope = _get_technician_scope(current_user)
+    before_wo = _wo_snapshot(
+        WorkOrderService.get_work_order_by_id(
+            db=db,
+            work_order_id=work_order_id,
+            scoped_substation_id=scope,
+            assignee_only_user_id=tech_scope,
+        )
+    )
+    wo = WorkOrderService.update_status(
         db=db,
         work_order_id=work_order_id,
         payload=payload,
         updater=current_user,
+        scoped_substation_id=scope,
+        assignee_only_user_id=tech_scope,
     )
+    record_audit_event(
+        db,
+        user_id=current_user.id,
+        action_type="WORK_ORDER_STATUS_UPDATE",
+        asset_id=wo.asset_id,
+        substation_id=wo.substation_id,
+        work_order_id=wo.id,
+        ip_address=extract_client_ip(request),
+        before_values=before_wo,
+        after_values=_wo_snapshot(wo),
+        details=f"Transitioned work order #{wo.id} to {wo.status}",
+    )
+    return wo

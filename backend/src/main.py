@@ -5,8 +5,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from .database import Base, engine
 from .routes.ai_assistant import router as ai_assistant_router
 from .routes.assets import router as assets_router
+from .routes.audit_logs import router as audit_logs_router
 from .routes.auth import router as auth_router
+from .routes.substations import router as substations_router
+from .routes.telemetry import router as telemetry_router
 from .routes.work_orders import router as work_orders_router
+from .services.mqtt_ingest_worker import mqtt_worker
 
 
 @asynccontextmanager
@@ -18,6 +22,48 @@ async def lifespan(app: FastAPI):
     try:
         # Create all defined tables in PostgreSQL/SQLite if they don't already exist
         Base.metadata.create_all(bind=engine)
+
+        # Lightweight schema upgrade for existing local SQLite/PostgreSQL databases:
+        # ensure `qa_logs.session_id` exists without wiping existing records.
+        from sqlalchemy import inspect, text
+        inspector = inspect(engine)
+        if inspector.has_table("qa_logs"):
+            qa_cols = {col["name"] for col in inspector.get_columns("qa_logs")}
+            if "session_id" not in qa_cols:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            "ALTER TABLE qa_logs ADD COLUMN session_id INTEGER REFERENCES chat_sessions(id) ON DELETE CASCADE"
+                        )
+                    )
+            if "verification_status" not in qa_cols:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            "ALTER TABLE qa_logs ADD COLUMN verification_status VARCHAR(64) NOT NULL DEFAULT 'Verified Manual Answer'"
+                        )
+                    )
+            if "status_reason" not in qa_cols:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("ALTER TABLE qa_logs ADD COLUMN status_reason TEXT")
+                    )
+        if inspector.has_table("work_orders"):
+            wo_cols = {col["name"] for col in inspector.get_columns("work_orders")}
+            if "resolution_notes" not in wo_cols:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("ALTER TABLE work_orders ADD COLUMN resolution_notes TEXT")
+                    )
+        if inspector.has_table("users"):
+            user_cols = {col["name"] for col in inspector.get_columns("users")}
+            if "substation_id" not in user_cols:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            "ALTER TABLE users ADD COLUMN substation_id INTEGER REFERENCES substations(id) ON DELETE SET NULL"
+                        )
+                    )
 
         # Automatically seed baseline roles if not present
         from .models.role import Role
@@ -31,14 +77,16 @@ async def lifespan(app: FastAPI):
             # Automatically seed sample substations if table is empty
             from .models.substation import Substation
             if db.query(Substation).count() == 0:
-                s1 = Substation(id=1, name="Cairo North Primary", location="Cairo North, Zone 1", voltage_level_kv=220.0, status="OPERATIONAL")
-                s2 = Substation(id=2, name="Alexandria West Terminal", location="Alexandria, Industrial Zone", voltage_level_kv=132.0, status="OPERATIONAL")
+                s1 = Substation(id=1, name="Cairo North Primary", code="SUB-CAI-01", location="30.0444, 31.2357", voltage_level_kv=220.0, status="OPERATIONAL")
+                s2 = Substation(id=2, name="Alexandria West Terminal", code="SUB-ALX-02", location="31.2001, 29.9187", voltage_level_kv=132.0, status="OPERATIONAL")
                 db.add_all([s1, s2])
                 db.commit()
     except Exception:
         # Fallback for offline testing or environments where engine is overridden
         pass
+    mqtt_worker.start()
     yield
+    mqtt_worker.stop()
 
 
 # Initialize the core FastAPI application
@@ -69,13 +117,16 @@ app.add_middleware(
 
 # Mount route handlers
 app.include_router(auth_router)
+app.include_router(substations_router)
 app.include_router(assets_router)
 
 # Mount work orders & dispatch route handlers
 app.include_router(work_orders_router)
 
-# Mount AI Maintenance Assistant RAG proxy endpoints
+# Mount Audit Logs & AI Maintenance Assistant endpoints
+app.include_router(audit_logs_router)
 app.include_router(ai_assistant_router)
+app.include_router(telemetry_router)
 
 
 @app.get("/", tags=["System"])

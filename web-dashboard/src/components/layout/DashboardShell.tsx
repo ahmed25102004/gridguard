@@ -1,10 +1,13 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useDashboard, NavTab } from "./DashboardContext";
 import { AssistantDrawer } from "../assistant/AssistantDrawer";
+import { AuthUser, getCurrentUser, logout } from "../../lib/api/auth";
+import { getAccessToken } from "../../lib/api/client";
+import { fetchSubstations, SubstationItem } from "../../lib/api/substations";
 import {
   Zap,
   Layers,
@@ -14,25 +17,38 @@ import {
   History,
   ShieldCheck,
   Search,
-  Bell,
   ChevronDown,
-  Activity,
   Menu,
   X,
   CheckCircle2,
   Home,
+  LogOut,
+  LogIn,
+  Mail,
+  Shield,
+  Lock,
+  LayoutDashboard,
+  Radio,
+  Wrench,
+  MessageSquareText,
+  Activity,
 } from "lucide-react";
 
 const TAB_LABELS: Record<NavTab, string> = {
-  inventory: "Asset Inventory",
+  overview: "Overview",
+  substations: "Substations",
+  inventory: "Assets",
+  "work-orders": "Work Orders",
+  audit: "Audit Logs",
+  "qa-logs": "AI Q&A History",
   gis: "Spatial Radar (GIS)",
   scada: "SCADA Telemetry",
   manuals: "OEM K-Base",
-  audit: "Audit & Dispatch",
 };
 
 export function DashboardShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const isPublicPage =
     pathname === "/" ||
     pathname === "/login" ||
@@ -45,6 +61,8 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
     setSidebarOpen,
     activeTab,
     setActiveTab,
+    selectedSubstationId,
+    setSelectedSubstationId,
     searchQuery,
     setSearchQuery,
     toggleAssistant,
@@ -52,105 +70,238 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   } = useDashboard();
 
   const [substationMenuOpen, setSubstationMenuOpen] = useState(false);
-  const [selectedSubstation, setSelectedSubstation] = useState("Cairo North Primary (220kV)");
-  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [substations, setSubstations] = useState<SubstationItem[]>([]);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [authChecked, setAuthChecked] = useState(isPublicPage);
+  const profileContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (isPublicPage) {
+      setAuthChecked(true);
+      return;
+    }
+    const token = getAccessToken();
+    if (!token) {
+      setCurrentUser(null);
+      setAuthChecked(false);
+      router.replace("/login");
+      return;
+    }
+
+    let active = true;
+    setAuthChecked(true);
+
+    getCurrentUser()
+      .then((user) => {
+        if (!active) return;
+        setCurrentUser(user);
+        if (
+          user.substation_id != null &&
+          user.role !== "Admin" &&
+          user.role !== "SuperAdmin"
+        ) {
+          setSelectedSubstationId(user.substation_id);
+        }
+      })
+      .catch(() => {
+        if (active) setCurrentUser(null);
+      });
+
+    fetchSubstations()
+      .then((subs) => {
+        if (active) setSubstations(subs);
+      })
+      .catch(() => {
+        // Leave fallback empty if offline
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isPublicPage, pathname, router]);
+
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        profileContainerRef.current &&
+        !profileContainerRef.current.contains(e.target as Node)
+      ) {
+        setProfileMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setProfileMenuOpen(false);
+    };
+    window.addEventListener("mousedown", handleOutside);
+    window.addEventListener("keydown", handleEsc);
+    return () => {
+      window.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("keydown", handleEsc);
+    };
+  }, [profileMenuOpen]);
 
   if (isPublicPage) {
     return <>{children}</>;
   }
 
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F3F6FA] text-[#14243A] text-xs font-semibold">
+        Verifying authenticated session...
+      </div>
+    );
+  }
+
+  const userInitials = (() => {
+    const name = currentUser?.full_name?.trim();
+    if (name) {
+      const parts = name.split(/\s+/).filter(Boolean);
+      if (parts.length >= 2) {
+        return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+      }
+      return name.slice(0, 2).toUpperCase();
+    }
+    const emailPrefix = currentUser?.email?.split("@")[0]?.trim();
+    if (emailPrefix) return emailPrefix.slice(0, 2).toUpperCase();
+    return "GG";
+  })();
+
+  const handleSignOut = () => {
+    logout();
+    setCurrentUser(null);
+    setProfileMenuOpen(false);
+    router.push("/login");
+  };
+
   const handleNavClick = (id: NavTab) => {
+    if (pathname !== "/assets" && pathname !== "/dashboard") {
+      router.push("/assets");
+    }
     setActiveTab(id);
     if (typeof window !== "undefined" && window.innerWidth < 1024) {
       setSidebarOpen(false);
     }
   };
 
+  const selectedSubObj = substations.find((s) => s.id === selectedSubstationId);
+  const isAdmin =
+    currentUser?.role === "Admin" || currentUser?.role === "SuperAdmin";
+  const isSubstationLocked =
+    !isAdmin && currentUser?.substation_id != null;
+  const isTechnician = currentUser?.role === "Technician";
+  const canUseAssistant =
+    !currentUser?.role ||
+    ["Admin", "SuperAdmin", "Engineer", "Technician"].includes(currentUser.role);
+
   const navItems: {
     id: NavTab;
     label: string;
     icon: React.ReactNode;
     group: "operations" | "intelligence";
-    badge?: string;
-    badgeColor?: string;
+    adminOnly?: boolean;
+    hideForTechnician?: boolean;
   }[] = [
     {
+      id: "overview",
+      label: isTechnician ? "Dashboard" : "Overview",
+      icon: <LayoutDashboard className="w-4 h-4" />,
+      group: "operations",
+    },
+    {
+      id: "substations",
+      label: "Substations",
+      icon: <Radio className="w-4 h-4" />,
+      group: "operations",
+      hideForTechnician: true,
+    },
+    {
       id: "inventory",
-      label: "Asset Inventory",
+      label: isTechnician ? "Asset Details" : "Assets",
       icon: <Layers className="w-4 h-4" />,
       group: "operations",
-      badge: "12",
-      badgeColor: "bg-[#E3F2FD] text-[#0D47A1] border-[#90CAF9]",
+    },
+    {
+      id: "work-orders",
+      label: isTechnician ? "My Work Orders" : "Work Orders",
+      icon: <Wrench className="w-4 h-4" />,
+      group: "operations",
     },
     {
       id: "gis",
       label: "Spatial Radar (GIS)",
       icon: <MapPin className="w-4 h-4" />,
       group: "operations",
-      badge: "PostGIS",
-      badgeColor: "bg-[#E3F2FD] text-[#1565C0] border-[#90CAF9]",
+      hideForTechnician: true,
     },
     {
       id: "scada",
       label: "SCADA Telemetry",
       icon: <Activity className="w-4 h-4" />,
       group: "operations",
-      badge: "Live",
-      badgeColor: "bg-[#E8F5E9] text-[#2E7D32] border-[#A5D6A7]",
+    },
+    {
+      id: "audit",
+      label: "Audit Logs",
+      icon: <History className="w-4 h-4" />,
+      group: "intelligence",
+      adminOnly: true,
+      hideForTechnician: true,
+    },
+    {
+      id: "qa-logs",
+      label: "AI Q&A History",
+      icon: <MessageSquareText className="w-4 h-4" />,
+      group: "intelligence",
     },
     {
       id: "manuals",
       label: "OEM K-Base",
       icon: <BookOpen className="w-4 h-4" />,
       group: "intelligence",
-      badge: "PDFs",
-      badgeColor: "bg-[#ECEFF1] text-[#263238] border-[#CFD8DC]",
-    },
-    {
-      id: "audit",
-      label: "Audit & Dispatch",
-      icon: <History className="w-4 h-4" />,
-      group: "intelligence",
-      badge: "Alerts",
-      badgeColor: "bg-[#FFEBEE] text-[#C62828] border-[#EF9A9A]",
+      hideForTechnician: true,
     },
   ];
 
+  const visibleItems = navItems.filter(
+    (item) => (!item.adminOnly || isAdmin) && !(item.hideForTechnician && isTechnician)
+  );
+
   return (
-    <div className="min-h-screen flex w-full bg-[#F4F7FC] text-[#0D1B2A]">
-      {/* Backdrop when drawer-style sidebar is open on < 1024px */}
+    <div className="min-h-screen flex w-full bg-[#F3F6FA] text-[#14243A]">
       {sidebarOpen && (
         <div
           onClick={toggleSidebar}
-          className="fixed inset-0 z-30 bg-[#0D1B2A]/40 backdrop-blur-[1px] lg:hidden"
+          className="fixed inset-0 z-30 bg-[#14243A]/40 backdrop-blur-[1px] lg:hidden"
         />
       )}
 
-      {/* Crisp White Sidebar (Calm Elevated Cards Matching Mobile Home) */}
+      {/* Left Operations Navigation Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 h-full flex flex-col shrink-0 transition-all duration-300 ease-in-out border-r border-[#E2EAF2] bg-white shadow-sm ${
+        className={`fixed inset-y-0 left-0 z-40 h-full flex flex-col shrink-0 transition-all duration-300 ease-in-out border-r border-[#DCE3EC] bg-white shadow-sm ${
           sidebarOpen
             ? "w-72 translate-x-0"
             : "-translate-x-full lg:translate-x-0 lg:w-0 lg:border-transparent lg:overflow-hidden"
         }`}
       >
         <div className="flex-1 min-h-0 p-4 space-y-4 overflow-y-auto w-72">
-          {/* Brand Header (Links back to Platform Home /) */}
+          {/* Brand Header */}
           <div className="flex items-center justify-between px-1 pt-0.5">
             <Link href="/" className="flex items-center gap-2.5 group">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#093170] via-[#1565C0] to-[#1E88E5] flex items-center justify-center text-white shadow-sm shrink-0 group-hover:scale-105 transition">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#123D78] to-[#1769C2] flex items-center justify-center text-white shadow-sm shrink-0">
                 <Zap className="w-4 h-4 fill-white text-white" />
               </div>
               <div>
                 <div className="flex items-center gap-1.5">
-                  <span className="font-extrabold tracking-tight text-sm text-[#0D1B2A] group-hover:text-[#1565C0] transition">
-                    SmartGrid
+                  <span className="font-extrabold tracking-tight text-sm text-[#14243A]">
+                    GridGuard
                   </span>
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#E3F2FD] text-[#0D47A1]">
-                    Web
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#E8F1FB] text-[#123D78]">
+                    {currentUser?.role || "Console"}
                   </span>
                 </div>
-                <p className="text-[11px] text-[#546E7A] font-medium">
+                <p className="text-[11px] text-[#526174] font-medium">
                   ← Platform Home
                 </p>
               </div>
@@ -159,188 +310,216 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
             <button
               onClick={toggleSidebar}
               aria-label="Close sidebar"
-              className="lg:hidden p-1.5 rounded-xl text-[#546E7A] hover:text-[#0D1B2A] hover:bg-[#EEF3FA]"
+              className="lg:hidden p-1.5 rounded-xl text-[#526174] hover:text-[#14243A] hover:bg-[#F3F6FA]"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Substation Selector */}
+          {/* Live Tenant/Substation Scope Selector */}
           <div className="relative">
             <button
-              onClick={() => setSubstationMenuOpen(!substationMenuOpen)}
-              className="w-full p-3 rounded-2xl border border-[#E2EAF2] bg-[#F8FAFC] hover:border-[#1565C0] flex items-center justify-between transition cursor-pointer text-left"
+              type="button"
+              disabled={isSubstationLocked}
+              onClick={() => {
+                if (!isSubstationLocked) {
+                  setSubstationMenuOpen(!substationMenuOpen);
+                }
+              }}
+              className={`w-full p-3 rounded-2xl border border-[#DCE3EC] bg-[#F8FAFC] flex items-center justify-between transition text-left ${
+                isSubstationLocked
+                  ? "opacity-90 cursor-default"
+                  : "hover:border-[#1769C2] cursor-pointer"
+              }`}
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-[#E3F2FD] text-[#0D47A1] font-extrabold text-xs flex items-center justify-center font-mono shrink-0">
-                  CA
+                <div className="w-8 h-8 rounded-xl bg-[#E8F1FB] text-[#123D78] font-extrabold text-xs flex items-center justify-center font-mono shrink-0">
+                  {selectedSubObj ? selectedSubObj.code.slice(-2) : "ALL"}
                 </div>
                 <div className="truncate">
-                  <h4 className="text-xs font-bold truncate text-[#0D1B2A]">
-                    {selectedSubstation}
+                  <h4 className="text-xs font-bold truncate text-[#14243A]">
+                    {selectedSubObj
+                      ? `${selectedSubObj.name} (${selectedSubObj.voltage_level_kv}kV)`
+                      : "All Permitted Substations"}
                   </h4>
-                  <p className="text-[10px] text-[#546E7A] font-mono">
-                    2 Substation Zones
+                  <p className="text-[10px] text-[#526174] font-mono">
+                    {isSubstationLocked
+                      ? "Assigned Zone · Scoped"
+                      : `${substations.length} Active Zone${substations.length === 1 ? "" : "s"}`}
                   </p>
                 </div>
               </div>
-              <ChevronDown
-                className={`w-4 h-4 text-[#546E7A] shrink-0 transition-transform ${
-                  substationMenuOpen ? "rotate-180" : ""
-                }`}
-              />
+              {isSubstationLocked ? (
+                <Lock className="w-3.5 h-3.5 text-[#1769C2] shrink-0" />
+              ) : (
+                <ChevronDown
+                  className={`w-4 h-4 text-[#526174] shrink-0 transition-transform ${
+                    substationMenuOpen ? "rotate-180" : ""
+                  }`}
+                />
+              )}
             </button>
 
-            {substationMenuOpen && (
-              <div className="absolute top-full left-0 right-0 mt-1.5 p-1.5 rounded-2xl border border-[#E2EAF2] bg-white shadow-xl z-50 text-xs space-y-1">
+            {substationMenuOpen && !isSubstationLocked && (
+              <div className="absolute top-full left-0 right-0 mt-1.5 p-1.5 rounded-2xl border border-[#DCE3EC] bg-white shadow-xl z-50 text-xs space-y-1">
                 <button
+                  type="button"
                   onClick={() => {
-                    setSelectedSubstation("Cairo North Primary (220kV)");
+                    setSelectedSubstationId(undefined);
                     setSubstationMenuOpen(false);
                   }}
-                  className={`w-full px-3 py-2 text-left rounded-xl transition font-semibold flex items-center justify-between ${
-                    selectedSubstation.includes("Cairo")
-                      ? "bg-[#1565C0] text-white"
-                      : "text-[#0D1B2A] hover:bg-[#EEF3FA]"
+                  className={`w-full px-3 py-2 text-left rounded-xl transition font-semibold flex items-center justify-between cursor-pointer ${
+                    selectedSubstationId === undefined
+                      ? "bg-[#123D78] text-white"
+                      : "text-[#14243A] hover:bg-[#F3F6FA]"
                   }`}
                 >
-                  <span>Cairo North (SUB-CAI-01)</span>
-                  <span className="font-mono text-[10px]">220kV</span>
+                  <span>All Permitted Substations</span>
+                  <span className="font-mono text-[10px]">ALL</span>
                 </button>
-                <button
-                  onClick={() => {
-                    setSelectedSubstation("Alexandria Industrial (132kV)");
-                    setSubstationMenuOpen(false);
-                  }}
-                  className={`w-full px-3 py-2 text-left rounded-xl transition font-semibold flex items-center justify-between ${
-                    selectedSubstation.includes("Alexandria")
-                      ? "bg-[#1565C0] text-white"
-                      : "text-[#0D1B2A] hover:bg-[#EEF3FA]"
-                  }`}
-                >
-                  <span>Alexandria (SUB-ALX-02)</span>
-                  <span className="font-mono text-[10px]">132kV</span>
-                </button>
+                {substations.map((sub) => (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedSubstationId(sub.id);
+                      setSubstationMenuOpen(false);
+                    }}
+                    className={`w-full px-3 py-2 text-left rounded-xl transition font-semibold flex items-center justify-between cursor-pointer ${
+                      selectedSubstationId === sub.id
+                        ? "bg-[#123D78] text-white"
+                        : "text-[#14243A] hover:bg-[#F3F6FA]"
+                    }`}
+                  >
+                    <span className="truncate">{sub.name}</span>
+                    <span className="font-mono text-[10px] ml-2 shrink-0">
+                      {sub.voltage_level_kv}kV
+                    </span>
+                  </button>
+                ))}
               </div>
             )}
           </div>
 
-          {/* Navigation Cards */}
+          {/* Admin Navigation Sections */}
           <nav className="space-y-4 text-xs font-semibold">
-            <div className="space-y-2">
-              <span className="px-1 text-[10px] font-bold tracking-wider uppercase text-[#546E7A]">
+            <div className="space-y-1.5">
+              <span className="px-1 text-[10px] font-bold tracking-wider uppercase text-[#526174]">
                 Grid Operations
               </span>
-              {navItems
+              {visibleItems
                 .filter((i) => i.group === "operations")
                 .map((item) => {
                   const isActive = activeTab === item.id;
                   return (
                     <button
                       key={item.id}
+                      type="button"
                       onClick={() => handleNavClick(item.id)}
-                      className={`w-full flex items-center justify-between p-2.5 rounded-2xl border transition text-left cursor-pointer ${
+                      className={`w-full flex items-center gap-2.5 p-2.5 rounded-2xl border transition text-left cursor-pointer ${
                         isActive
-                          ? "bg-[#E3F2FD]/85 border-[#1565C0] text-[#0D47A1] shadow-sm"
-                          : "bg-white border-[#E2EAF2] text-[#0D1B2A] hover:border-[#90CAF9] hover:bg-[#F8FAFC]"
+                          ? "bg-[#E8F1FB] border-[#1769C2] text-[#123D78] shadow-sm"
+                          : "bg-white border-[#DCE3EC] text-[#14243A] hover:border-[#1769C2]/50 hover:bg-[#F8FAFC]"
                       }`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div
-                          className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                            isActive
-                              ? "bg-[#1565C0] text-white"
-                              : "bg-[#E3F2FD] text-[#1565C0]"
-                          }`}
-                        >
-                          {item.icon}
-                        </div>
-                        <span className="text-xs font-bold truncate">{item.label}</span>
+                      <div
+                        className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                          isActive
+                            ? "bg-[#123D78] text-white"
+                            : "bg-[#F3F6FA] text-[#1769C2]"
+                        }`}
+                      >
+                        {item.icon}
                       </div>
-                      {item.badge && (
-                        <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 ml-2 ${item.badgeColor}`}
-                        >
-                          {item.badge}
-                        </span>
-                      )}
+                      <span className="text-xs font-bold truncate">{item.label}</span>
                     </button>
                   );
                 })}
             </div>
 
-            <div className="space-y-2">
-              <span className="px-1 text-[10px] font-bold tracking-wider uppercase text-[#546E7A]">
-                Intelligence &amp; Safety
+            <div className="space-y-1.5">
+              <span className="px-1 text-[10px] font-bold tracking-wider uppercase text-[#526174]">
+                {isAdmin ? "Governance & AI" : "Knowledge & AI"}
               </span>
-              {navItems
+              {visibleItems
                 .filter((i) => i.group === "intelligence")
                 .map((item) => {
                   const isActive = activeTab === item.id;
                   return (
                     <button
                       key={item.id}
+                      type="button"
                       onClick={() => handleNavClick(item.id)}
-                      className={`w-full flex items-center justify-between p-2.5 rounded-2xl border transition text-left cursor-pointer ${
+                      className={`w-full flex items-center gap-2.5 p-2.5 rounded-2xl border transition text-left cursor-pointer ${
                         isActive
-                          ? "bg-[#E3F2FD]/85 border-[#1565C0] text-[#0D47A1] shadow-sm"
-                          : "bg-white border-[#E2EAF2] text-[#0D1B2A] hover:border-[#90CAF9] hover:bg-[#F8FAFC]"
+                          ? "bg-[#E8F1FB] border-[#1769C2] text-[#123D78] shadow-sm"
+                          : "bg-white border-[#DCE3EC] text-[#14243A] hover:border-[#1769C2]/50 hover:bg-[#F8FAFC]"
                       }`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div
-                          className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                            isActive
-                              ? "bg-[#1565C0] text-white"
-                              : "bg-[#E3F2FD] text-[#1565C0]"
-                          }`}
-                        >
-                          {item.icon}
-                        </div>
-                        <span className="text-xs font-bold truncate">{item.label}</span>
+                      <div
+                        className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                          isActive
+                            ? "bg-[#123D78] text-white"
+                            : "bg-[#F3F6FA] text-[#1769C2]"
+                        }`}
+                      >
+                        {item.icon}
                       </div>
-                      {item.badge && (
-                        <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 ml-2 ${item.badgeColor}`}
-                        >
-                          {item.badge}
-                        </span>
-                      )}
+                      <span className="text-xs font-bold truncate">{item.label}</span>
                     </button>
                   );
                 })}
+
+              {canUseAssistant && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleAssistant();
+                    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+                      setSidebarOpen(false);
+                    }
+                  }}
+                  className="w-full flex items-center gap-2.5 p-2.5 rounded-2xl border border-[#DCE3EC] bg-white hover:border-[#1769C2] hover:bg-[#F8FAFC] text-[#14243A] transition text-left cursor-pointer"
+                >
+                  <div className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 bg-[#14243A] text-[#93C5FD]">
+                    <Sparkles className="w-4 h-4" />
+                  </div>
+                  <span className="text-xs font-bold truncate">AI Assistant</span>
+                </button>
+              )}
             </div>
           </nav>
         </div>
 
-        {/* Bottom Platform Security Status Card (Pinned cleanly below scroll region, zero overlap) */}
-        <div className="shrink-0 p-4 border-t border-[#EEF3FA] bg-[#F8FAFC] w-72">
-          <div className="p-3 rounded-2xl border border-[#E2EAF2] bg-white space-y-1.5">
+        {/* Bottom Platform Security Status Card */}
+        <div className="shrink-0 p-4 border-t border-[#E5EBF3] bg-[#F8FAFC] w-72">
+          <div className="p-3 rounded-2xl border border-[#DCE3EC] bg-white space-y-1.5">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 font-bold text-xs text-[#0D1B2A]">
-                <ShieldCheck className="w-4 h-4 text-[#1565C0]" />
-                <span>Security &amp; Session</span>
+              <div className="flex items-center gap-2 font-bold text-xs text-[#14243A]">
+                <ShieldCheck className="w-4 h-4 text-[#1769C2]" />
+                <span>RBAC &amp; Tenant Scope</span>
               </div>
-              <CheckCircle2 className="w-4 h-4 text-[#2E7D32]" />
+              <CheckCircle2 className="w-4 h-4 text-[#15803D]" />
             </div>
-            <p className="text-[11px] text-[#546E7A] leading-snug">
-              JWT session &amp; tenant isolation active.
+            <p className="text-[11px] text-[#526174] leading-snug">
+              {isAdmin
+                ? "Admin cross-substation access & immutable auditing active."
+                : "JWT session & substation isolation active."}
             </p>
           </div>
         </div>
       </aside>
 
-      {/* Main Container */}
+      {/* Main Workspace */}
       <div
         className={`flex-1 flex flex-col min-w-0 transition-all duration-300 ease-in-out ${
           sidebarOpen ? "lg:pl-72" : "pl-0"
         }`}
       >
-        {/* Clean Electric Blue AppBar (Matching Mobile AppBar Calm Proportions) */}
-        <header className="sticky top-0 z-20 h-16 px-4 lg:px-7 flex items-center justify-between gap-3 bg-gradient-to-r from-[#093170] via-[#0D47A1] to-[#1565C0] text-white shadow-sm">
-          {/* Left: Sidebar Toggle + Clean Title + Quick Home Link */}
+        <header className="sticky top-0 z-20 h-16 px-4 lg:px-7 flex items-center justify-between gap-3 bg-[#123D78] text-white shadow-sm">
           <div className="flex items-center gap-2.5 shrink-0">
             <button
+              type="button"
               onClick={toggleSidebar}
               aria-label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
               className="p-2 rounded-xl border border-white/20 bg-white/10 text-white hover:bg-white/20 transition cursor-pointer"
@@ -364,76 +543,147 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
             </div>
           </div>
 
-          {/* Middle: Crisp White Search Pill */}
           <div className="relative max-w-md w-full flex-1">
-            <Search className="w-4 h-4 text-[#546E7A] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-[#526174] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               id="global-search-input"
               type="text"
-              placeholder="Search assets, telemetry, or manuals..."
+              placeholder="Search assets, IDs, or manuals..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-10 pr-11 py-2 text-xs rounded-2xl border border-white/30 bg-white text-[#0D1B2A] placeholder-[#78909C] focus:outline-none focus:ring-2 focus:ring-[#90CAF9] shadow-sm transition"
+              className="w-full pl-10 pr-11 py-2 text-xs rounded-2xl border border-white/30 bg-white text-[#14243A] placeholder-[#526174] focus:outline-none focus:ring-2 focus:ring-[#90CAF9] shadow-sm transition"
             />
-            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-mono text-[#546E7A] bg-[#EEF3FA] px-1.5 py-0.5 rounded-md border border-[#D0DCE8] hidden sm:inline-block pointer-events-none">
+            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-mono text-[#526174] bg-[#F3F6FA] px-1.5 py-0.5 rounded-md border border-[#DCE3EC] hidden sm:inline-block pointer-events-none">
               ⌘K
             </span>
           </div>
 
-          {/* Right: Single Desktop AI Copilot Pill, Notifications & Avatar */}
           <div className="flex items-center gap-2.5 shrink-0">
-            <button
-              onClick={toggleAssistant}
-              className="hidden md:flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#101720] hover:bg-[#1E2631] border border-[#263240] text-white text-xs font-bold shadow-sm transition cursor-pointer whitespace-nowrap"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-[#64B5F6]" />
-              <span>{assistantOpen ? "Hide AI Copilot" : "AI Copilot"}</span>
-            </button>
-
-            <div className="relative">
+            {canUseAssistant && (
               <button
-                onClick={() => setNotificationsOpen(!notificationsOpen)}
-                className="relative p-2 rounded-xl border border-white/20 bg-white/10 text-white hover:bg-white/20 transition cursor-pointer"
-                title="Notifications"
+                type="button"
+                onClick={toggleAssistant}
+                className="hidden md:flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#0E1015] hover:bg-[#1B1F2A] border border-[#2C3342] text-white text-xs font-bold shadow-sm transition cursor-pointer whitespace-nowrap"
               >
-                <Bell className="w-4 h-4" />
-                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#FFCC80] ring-2 ring-[#0D47A1]" />
+                <Sparkles className="w-3.5 h-3.5 text-[#93C5FD]" />
+                <span>{assistantOpen ? "Hide AI Copilot" : "AI Copilot"}</span>
+              </button>
+            )}
+
+            <div className="relative" ref={profileContainerRef}>
+              <button
+                type="button"
+                onClick={() => setProfileMenuOpen((prev) => !prev)}
+                aria-label="Open user profile menu"
+                aria-expanded={profileMenuOpen}
+                data-testid="profile-menu-btn"
+                title={currentUser?.full_name || currentUser?.email || "User Profile"}
+                className="w-9 h-9 rounded-full bg-white hover:bg-[#E8F1FB] text-[#123D78] font-extrabold text-xs flex items-center justify-center shadow-sm ring-2 ring-white/30 hover:ring-white transition cursor-pointer"
+              >
+                {userInitials}
               </button>
 
-              {notificationsOpen && (
-                <div className="absolute right-0 mt-2.5 w-80 p-4 rounded-2xl border border-[#E2EAF2] bg-white text-[#0D1B2A] shadow-xl z-50 text-xs space-y-2.5">
-                  <div className="flex items-center justify-between border-b border-[#EEF3FA] pb-2.5 font-bold">
-                    <span>Substation Notifications</span>
-                    <span className="text-[10px] text-[#1565C0] bg-[#E3F2FD] px-2 py-0.5 rounded-full font-bold">
-                      2 Active
-                    </span>
-                  </div>
-                  <div className="space-y-2">
-                    <div className="p-3 rounded-xl border border-[#EF9A9A] bg-[#FFEBEE] text-[#C62828]">
-                      <strong>Critical:</strong> SF6 gas low pressure on AST-SWT-010.
+              {profileMenuOpen && (
+                <div
+                  data-testid="profile-menu-dropdown"
+                  className="absolute right-0 mt-2.5 w-72 rounded-2xl border border-[#DCE3EC] bg-white text-[#14243A] shadow-2xl z-50 overflow-hidden text-xs"
+                >
+                  {currentUser ? (
+                    <>
+                      <div className="p-4 bg-[#F8FAFC] border-b border-[#E5EBF3] space-y-2">
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-full bg-[#123D78] text-white font-extrabold text-sm flex items-center justify-center shrink-0">
+                            {userInitials}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="font-extrabold text-sm text-[#14243A] truncate">
+                              {currentUser.full_name || "GridGuard Operator"}
+                            </div>
+                            <div className="flex items-center gap-1 text-[11px] text-[#526174] truncate">
+                              <Mail className="w-3 h-3 shrink-0" />
+                              <span className="truncate">{currentUser.email}</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between pt-1">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#E8F1FB] text-[#123D78] font-bold text-[10px]">
+                            <Shield className="w-3 h-3" />
+                            {currentUser.role || "Operator"}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#15803D]">
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#15803D]" />
+                            Session Active
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="p-3.5 space-y-2 border-b border-[#E5EBF3] bg-white">
+                        <div className="flex items-start gap-2 text-[11px] text-[#526174] leading-relaxed">
+                          <Lock className="w-3.5 h-3.5 text-[#1769C2] shrink-0 mt-0.5" />
+                          <span>
+                            Your <strong>AI Copilot chats &amp; History</strong> are private to this profile. Substation work orders &amp; assets follow role permissions.
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="p-2 bg-white space-y-1">
+                        {canUseAssistant && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setProfileMenuOpen(false);
+                              toggleAssistant();
+                            }}
+                            className="w-full px-3 py-2 rounded-xl text-left font-bold text-[#14243A] hover:bg-[#F3F6FA] flex items-center gap-2 transition cursor-pointer"
+                          >
+                            <Sparkles className="w-3.5 h-3.5 text-[#1769C2]" />
+                            <span>My Private AI Copilot Chats</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleSignOut}
+                          data-testid="profile-sign-out-btn"
+                          className="w-full px-3 py-2 rounded-xl text-left font-bold text-[#B91C1C] hover:bg-[#FEE2E2] flex items-center gap-2 transition cursor-pointer"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>Sign Out / Switch Account</span>
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="p-4 space-y-3">
+                      <div className="space-y-1">
+                        <div className="font-extrabold text-sm text-[#14243A]">
+                          Not Signed In
+                        </div>
+                        <p className="text-[11px] text-[#526174] leading-relaxed">
+                          Sign in with your GridGuard account to access dashboard operations.
+                        </p>
+                      </div>
+                      <Link
+                        href="/login"
+                        onClick={() => setProfileMenuOpen(false)}
+                        className="w-full px-3 py-2 rounded-xl bg-[#1769C2] hover:bg-[#123D78] text-white font-bold flex items-center justify-center gap-2 transition"
+                      >
+                        <LogIn className="w-3.5 h-3.5" />
+                        <span>Sign In</span>
+                      </Link>
                     </div>
-                    <div className="p-3 rounded-xl border border-[#FFCC80] bg-[#FFF8E1] text-[#E65100]">
-                      <strong>Maintenance:</strong> OTI/WTI calibration due for AST-TRF-002.
-                    </div>
-                  </div>
+                  )}
                 </div>
               )}
-            </div>
-
-            <div className="w-9 h-9 rounded-full bg-white text-[#0D47A1] font-extrabold text-xs flex items-center justify-center shadow-sm">
-              AM
             </div>
           </div>
         </header>
 
-        {/* Page Content Viewport */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1600px] w-full mx-auto">
           {children}
         </main>
       </div>
 
-      {/* Slide-out AI Maintenance Assistant Sidebar Drawer */}
-      <AssistantDrawer />
+      {canUseAssistant && <AssistantDrawer />}
     </div>
   );
 }

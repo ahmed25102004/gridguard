@@ -10,8 +10,8 @@ REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 redis_client = redis.Redis.from_url(
     REDIS_URL,
     decode_responses=True,
-    socket_connect_timeout=2,
-    socket_timeout=2,
+    socket_connect_timeout=0.25,
+    socket_timeout=0.5,
 )
 
 
@@ -41,10 +41,18 @@ def blacklist_token(token: str, expires_at: int) -> None:
     )
 
 
+_offline_cooldown_until = {}
+
+
 def is_token_blacklisted(token: str) -> bool:
     """Check whether a JWT has been revoked."""
+    client_id = id(redis_client)
+    now = time.monotonic()
+    if now < _offline_cooldown_until.get(client_id, 0.0):
+        return False
     try:
         return bool(redis_client.exists(_get_blacklist_key(token)))
     except (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError):
+        _offline_cooldown_until[client_id] = now + 15.0
         return False
 

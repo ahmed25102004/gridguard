@@ -50,6 +50,7 @@ class WorkOrder(Base):
     )
     title: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    resolution_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     # Substation & Equipment reference
     substation_id: Mapped[Optional[int]] = mapped_column(

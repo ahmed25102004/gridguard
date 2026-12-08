@@ -1,9 +1,12 @@
 from ..database import Base
 from .asset import Asset, AssetStatus, AssetType
+from .audit_log import AuditLog
+from .chat_session import ChatSession
 from .location import Location
 from .qa_log import QALog
 from .role import Permission, Role, role_permissions
 from .substation import Feeder, Substation
+from .telemetry import TelemetryAlert, TelemetryReading
 from .token_blacklist import TokenBlacklist
 from .user import User
 from .work_order import WorkOrder, WorkOrderPriority, WorkOrderStatus
@@ -24,5 +27,9 @@ __all__ = [
     "WorkOrder",
     "WorkOrderPriority",
     "WorkOrderStatus",
+    "AuditLog",
+    "ChatSession",
     "QALog",
+    "TelemetryReading",
+    "TelemetryAlert",
 ]

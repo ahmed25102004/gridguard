@@ -220,8 +220,16 @@ class RecursiveManualChunker:
                 table_md = table.to_markdown()
                 if not table_md.strip():
                     continue
+                md_lines = [ln for ln in table_md.splitlines() if ln.strip()]
+                header_block = (
+                    f"{md_lines[0]}\n{md_lines[1]}"
+                    if len(md_lines) >= 2 and "---" in md_lines[1]
+                    else ""
+                )
                 prefixed = f"[TABLE: {page.section_header}]\n{table_md}"
                 for part_i, segment in enumerate(self.split_text(prefixed)):
+                    if part_i > 0 and header_block and header_block not in segment:
+                        segment = f"[TABLE: {page.section_header}]\n{header_block}\n{segment}"
                     suffix = f"tab{tab_i}" if part_i == 0 else f"tab{tab_i}_{part_i}"
                     chunks.append(
                         self._build_chunk_record(

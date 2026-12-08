@@ -77,6 +77,8 @@ class Citation(BaseModel):
     asset_type: str = Field(..., description="Associated asset type")
     page_num: int = Field(..., description="1-based page number where the fact was cited from")
     similarity_score: float = Field(..., ge=0.0, le=1.0, description="Cosine similarity score (0.0 to 1.0)")
+    relevance_score: Optional[float] = Field(default=None, ge=0.0, le=1.0, description="Intent & topic relevance score")
+    verified: bool = Field(default=True, description="True if citation passed provenance and claim-support checks")
     excerpt: str = Field(..., description="Relevant text excerpt supporting the citation")
     images: List[str] = Field(default_factory=list, description="Technical diagrams or drawings extracted from the cited page")
 
@@ -102,5 +104,13 @@ class QueryResponse(BaseModel):
     answer: str = Field(..., description="Grounded technical answer with inline citations or fallback message")
     citations: List[Citation] = Field(default_factory=list, description="List of source citations with exact page numbers")
     images: List[str] = Field(default_factory=list, description="Relevant technical diagrams or drawings accompanying the answer")
-    is_grounded: bool = Field(..., description="True if answer is backed by relevant manual context above threshold")
+    is_grounded: bool = Field(..., description="True only when answer is Verified Manual Answer backed by relevant manual context")
+    verification_status: str = Field(
+        default="Insufficient Evidence",
+        description="One of: Verified Manual Answer, Partially Supported, General Knowledge Answer, Insufficient Evidence, Retrieval Failed",
+    )
+    status_reason: Optional[str] = Field(
+        default=None,
+        description="Human-readable explanation of retrieval relevance or verification verdict",
+    )
     max_similarity: float = Field(..., description="Highest cosine similarity score among retrieved chunks")

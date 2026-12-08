@@ -16,6 +16,8 @@ from .bm25_retriever import BM25Retriever, BM25SearchResult
 from .chunker import ManualChunk, RecursiveManualChunker
 from .citation_formatter import CitationFormatter, validate_provenance
 from .parser import ParsedManual
+from .query_understanding import QueryUnderstandingResult
+from .relevance_validator import validate_chunk_relevance
 from ..embeddings.embedder import BaseEmbedder, get_embedder
 from ..schemas.document import Citation
 from ..vector_store import VectorStoreManager
@@ -482,3 +484,36 @@ class HybridRetriever:
             formatted_context=formatted_ctx,
             citations=citations,
         )
+
+    @staticmethod
+    def rerank_for_intent(
+        results: Sequence[HybridSearchResult],
+        qu: QueryUnderstandingResult,
+        min_relevance_score: float = 0.45,
+    ) -> List[HybridSearchResult]:
+        """
+        Rerank RRF candidates by combining dual-engine retrieval strength with
+        non-equipment topic & intent alignment, demoting TOC and mismatched sections.
+        """
+        scored: List[tuple] = []
+        for hit in results:
+            ass = validate_chunk_relevance(
+                hit.text,
+                hit.metadata,
+                qu,
+                chunk_id=hit.chunk_id,
+                dense_score=hit.dense_score,
+                bm25_score=hit.bm25_score,
+                min_relevance_score=min_relevance_score,
+            )
+            composite = (
+                (0.55 * ass.relevance_score)
+                + (0.25 * float(hit.dense_score or 0.0))
+                + (0.20 * min(1.0, float(hit.rrf_score) * 30.0))
+            )
+            if ass.is_toc_or_boilerplate or ass.is_mismatched_section:
+                composite *= 0.25
+            scored.append((1 if ass.is_relevant else 0, round(composite, 6), hit))
+
+        scored.sort(key=lambda row: (row[0], row[1]), reverse=True)
+        return [row[2] for row in scored]

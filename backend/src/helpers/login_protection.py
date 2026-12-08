@@ -1,5 +1,6 @@
 import hashlib
 import os
+import time
 
 import redis
 
@@ -9,8 +10,8 @@ REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 redis_client = redis.Redis.from_url(
     REDIS_URL,
     decode_responses=True,
-    socket_connect_timeout=2,
-    socket_timeout=2,
+    socket_connect_timeout=0.25,
+    socket_timeout=0.5,
 )
 
 MAX_FAILED_ATTEMPTS = 5
@@ -22,8 +23,15 @@ def _key(kind: str, value: str) -> str:
     return f"login-protection:{kind}:{digest}"
 
 
+_login_redis_cooldown_until = {}
+
+
 def is_login_blocked(email: str, client_ip: str) -> bool:
     """Check whether the account or IP has reached the attempt limit."""
+    client_id = id(redis_client)
+    now = time.monotonic()
+    if now < _login_redis_cooldown_until.get(client_id, 0.0):
+        return False
     try:
         email_key = _key("email", email.strip().lower())
         ip_key = _key("ip", client_ip)
@@ -35,6 +43,7 @@ def is_login_blocked(email: str, client_ip: str) -> bool:
             or int(ip_count or 0) >= MAX_FAILED_ATTEMPTS
         )
     except (redis.exceptions.ConnectionError, redis.exceptions.TimeoutError):
+        _login_redis_cooldown_until[client_id] = now + 15.0
         return False
 
 

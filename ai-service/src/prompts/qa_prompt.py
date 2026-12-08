@@ -1,6 +1,19 @@
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 import re
-from typing import Dict, List, Optional, Tuple
+import time
+from typing import Any, Dict, List, Optional, Tuple
 from ..config import settings
+from ..rag.query_understanding import (
+    QueryIntent,
+    QueryUnderstandingResult,
+    understand_query,
+)
+from ..rag.relevance_validator import (
+    RetrievalRelevanceReport,
+    VerificationStatus,
+    validate_chunk_relevance,
+    verify_claim_support,
+)
 from ..schemas.document import Citation, QueryResponse
 
 # Standardized fallback message when retrieved context is absent or below similarity threshold
@@ -69,6 +82,38 @@ _ARABIC_TERM_MAP: Dict[str, str] = {
     "ارضي": "earthing ground",
     "أرضي": "earthing ground",
     "مقاومة العزل": "insulation resistance IR",
+    "لوحة": "panel switchgear",
+    "لوحات": "panels switchgear",
+    "خلية": "panel compartment cubicle",
+    "خلايا": "panels compartments switchgear",
+    "ضغط عالي": "high voltage HV",
+    "ضغط متوسط": "medium voltage MV 33kV 40.5kV",
+    "كابل": "cable",
+    "كابلات": "cables",
+    "قواطع": "circuit breakers switchgear",
+    "حماية": "protection relay",
+    "مؤشر": "indicator manometer gauge",
+    "جهد": "voltage",
+    "تيار": "current",
+    "عطل": "fault failure alarm",
+    "مانوميتر": "manometer pressure gauge",
+    "مروحة": "fan cooling ONAF",
+    "مراوح": "fans cooling ONAF",
+    "نقطة الندى": "dew-point temperature",
+    "تهوية": "vent ventilation",
+    "بوشنج": "bushing porcelain",
+    "عازل خزفي": "porcelain bushing insulator",
+    "نسبة التحويل": "voltage ratio tap",
+    "عزم الربط": "tightening torque wrench",
+    "وظيفة": "general",
+    "وظيفه": "general",
+    "واظيفة": "general",
+    "واظيفه": "general",
+    "فائدة": "general",
+    "فايدة": "general",
+    "بتعمل": "general",
+    "بيعمل": "general",
+    "دور": "general",
 }
 
 # Complete-sentence technical translations (longest/most specific match first — zero partial Franken-words!)
@@ -135,6 +180,14 @@ _SENTENCE_AR_PATTERNS: List[Tuple[str, str]] = [
      "يتم فحص تلامسات الإنذار والفصل لريلاي بوخلز ومؤشرات الحرارة داخل صندوق التجميع (Marshalling Box)."),
     ("alarm and trip contacts of oil temperature indicator",
      "يتم ضبط ومراجعة تلامسات الإنذار والفصل لمؤشر حرارة الزيت (OTI) ومؤشر حرارة الملفات (WTI)."),
+    ("transformers are designed, manufactured and tested",
+     "محولات التوزيع مصممة ومختبرة وفق أعلى معايير الجودة والاعتمادية في الخدمة، مع تجهيزات قياسية لتشغيل آمن ونظام تبريد وعزل بالزيت."),
+    ("marshaling box is provided to marshal all the transformer auxiliary wiring",
+     "يضم المحول صندوق تجميع (Marshalling Box) لتوصيل وتنظيم الأسلاك المساعدة ومؤشرات الحماية."),
+    ("minimum requirements for the safe & correct operation of a transformer",
+     "تتضمن التجهيزات القياسية الأساسية لتشغيل المحول بأمان: لوحة البيانات، مغير الجهد، خزان التمدد، ومؤشرات الحرارة والزيت."),
+    ("the transformer along with all its accessories / fittings should be installed",
+     "يجب تركيب وتشغيل وصيانة المحول وجميع ملحقاته تحت إشراف مهندس كهرباء مختص وفقاً للمواصفات القياسية وممارسات الهندسة السليمة، مع فحص التجهيزات والتوصيلات بانتظام."),
 ]
 
 _PDF_NOISE_RE = re.compile(
@@ -147,10 +200,15 @@ def _normalize_token_stream(text: str) -> str:
     return re.sub(r"[^\w\u0600-\u06FF\s.-]", " ", text.lower())
 
 
+_GENERIC_ASSET_TOKENS = {"asset", "assert", "equipment", "unit", "device"}
+
+
 def resolve_search_query_and_language(
     query: str,
     previous_query: Optional[str] = None,
     language: Optional[str] = None,
+    manufacturer: Optional[str] = None,
+    asset_type: Optional[str] = None,
 ) -> Tuple[str, str]:
     """
     Determine output language ('ar' or 'en') and build an English-friendly vector
@@ -175,25 +233,40 @@ def resolve_search_query_and_language(
     # Check if any meaningful non-filler tokens remain in the user query itself
     tokens = [t for t in _normalize_token_stream(raw).split() if t]
     meaningful_non_filler = [
-        t
+        ("asset" if t == "assert" else t)
         for t in tokens
         if t not in _META_FILLER_TOKENS and len(t) >= 2 and not _ARABIC_CHAR_RE.search(t)
     ]
+    specific_tokens = [t for t in meaningful_non_filler if t not in _GENERIC_ASSET_TOKENS]
+
+    context_hints = " ".join(
+        part.strip()
+        for part in (manufacturer or "", asset_type or "")
+        if part and part.strip()
+    )
 
     if expanded_terms:
         base_terms = " ".join(dict.fromkeys(expanded_terms))
-        if meaningful_non_filler:
-            search_query = f"{' '.join(meaningful_non_filler)} {base_terms}".strip()
+        if specific_tokens:
+            search_query = f"{' '.join(specific_tokens)} {base_terms}".strip()
+        elif context_hints:
+            search_query = f"{context_hints} {base_terms}".strip()
         elif previous_query and previous_query.strip():
             search_query = f"{previous_query.strip()} {base_terms}".strip()
         else:
             search_query = base_terms
-    elif meaningful_non_filler:
+    elif specific_tokens:
         # User supplied real English technical tokens alongside Arabic/meta words
+        search_query = " ".join(specific_tokens)
+    elif meaningful_non_filler and context_hints:
+        search_query = f"{context_hints} main objective general".strip()
+    elif meaningful_non_filler:
         search_query = " ".join(meaningful_non_filler)
     elif previous_query and previous_query.strip():
         # Pure conversational follow-up (e.g. 'ممكن تشرحلي بي العربي')
         search_query = previous_query.strip()
+    elif context_hints:
+        search_query = f"{context_hints} main objective general".strip()
     else:
         search_query = raw
 
@@ -230,14 +303,28 @@ def _translate_to_arabic_grounded(english_summary: str) -> str:
 
 GROUNDED_SYSTEM_PROMPT = """You are GridGuard AI, a certified electrical substation engineering assistant specializing in technical documentation, protective relays, switchgear, and power transformers (ABB, Siemens, Schneider Electric).
 
-CRITICAL GROUNDING RULES:
-1. Answer ONLY using the facts, ratings, wiring schematics, and procedures explicitly stated in the Provided Technical Excerpts below.
-2. NEVER guess, extrapolate, or assume unstated specifications. If the excerpts do not contain the exact information needed, output EXACTLY:
-"{fallback_message}"
-3. CITATION ENFORCEMENT: Every statement, step, or technical parameter MUST include an inline citation citing the exact document name and page number, in the format:
+CRITICAL GROUNDING & VERIFICATION RULES:
+1. Answer the EXACT question asked (Question Intent: {intent} — Expected Evidence: {expected_information}).
+2. Use ONLY facts, ratings, wiring schematics, and procedures explicitly supported by the Provided Technical Excerpts below as manual evidence.
+3. NEVER confuse general equipment operating principles with installation warnings, Marshalling Box wiring, or preventive maintenance checklists.
+4. NEVER introduce unrelated specifications, invent ratings/limits, or fabricate page references.
+5. CITATION ENFORCEMENT: Every manual-supported claim MUST include an inline citation matching an excerpt that actually supports that claim:
    [Document: <document_name> | Page: <page_num>]
-4. Highlight safety warnings, trip curves, and operational voltage/current limits prominently when present.
+6. If the Provided Technical Excerpts do not directly answer the question, output EXACTLY:
+"{fallback_message}"
 """
+
+GENERAL_KNOWLEDGE_PROMPT = """You are GridGuard AI, an electrical power systems engineering assistant.
+The substation OEM manuals currently ingested do not directly explain this foundational concept.
+
+INSTRUCTIONS:
+1. Begin by stating concisely that the available OEM installation/maintenance manuals do not directly cover this topic.
+2. Provide a concise, accurate answer strictly under a section titled "General Engineering Knowledge (Not Verified by Manuals)".
+3. NEVER claim or imply that OEM manuals verify this answer, and NEVER output [Document: ... | Page: ...] citations.
+4. Do NOT invent specific equipment model ratings or manufacturer test limits.
+
+Question: {query}
+Output language: {language}"""
 
 USER_PROMPT_TEMPLATE = """Provided Technical Excerpts:
 ----------------------------------------
@@ -245,8 +332,9 @@ USER_PROMPT_TEMPLATE = """Provided Technical Excerpts:
 ----------------------------------------
 
 Technical Operator Query: {query}
+Expected Information: {expected_information}
 
-Provide a concise, technically grounded answer citing the source document and page number for each point. If the excerpts are insufficient, output the fallback message."""
+Provide a concise, technically grounded answer (max 4-6 bullet points, or all explicit rows if a specific table/page is requested, keeping every citation tag complete) addressing the exact question and citing the supporting document and page number for each point. Never infer or invent missing intervals or specifications; state "Not specified" if absent from the passage. If the excerpts do not actually answer the question, output the fallback message."""
 
 
 def format_context_block(citations: List[Citation]) -> str:
@@ -268,29 +356,210 @@ def build_qa_prompt(
     query: str,
     citations: List[Citation],
     output_language: str = "en",
+    qu: Optional[QueryUnderstandingResult] = None,
 ) -> str:
     """
-    Construct the full prompt for grounded Q&A with system instructions and formatted context.
+    Construct the full prompt for grounded Q&A with intent-aware instructions and formatted context.
     """
+    active_qu = qu or understand_query(query, language=output_language)
     system_part = GROUNDED_SYSTEM_PROMPT.format(
-        fallback_message=UNGROUNDED_FALLBACK_MESSAGE
+        fallback_message=UNGROUNDED_FALLBACK_MESSAGE,
+        intent=active_qu.intent.value,
+        expected_information=active_qu.expected_information or "Direct evidence answering the question",
     )
     if output_language == "ar":
         system_part += (
-            "\n5. ARABIC EXPLANATION MODE: Explain the answer clearly in Arabic while keeping exact "
+            "\n7. ARABIC EXPLANATION MODE: Explain the answer clearly in Arabic while keeping exact "
             "technical numbers, units, and `[Document: <document_name> | Page: <page_num>]` citations verbatim."
         )
     context_block = format_context_block(citations)
     user_part = USER_PROMPT_TEMPLATE.format(
         context_block=context_block,
         query=query,
+        expected_information=active_qu.expected_information or "Direct evidence answering the question",
     )
     return f"{system_part}\n\n{user_part}"
+
+
+def _generate_general_knowledge_fallback(
+    qu: QueryUnderstandingResult,
+    wants_arabic: bool,
+    partial_manual_citations: Optional[List[Citation]] = None,
+) -> str:
+    """
+    Produce a clearly labeled General Engineering Knowledge response (never marked
+    as manual-verified) for foundational operating principles or un-manualed sides
+    of a technical comparison.
+    """
+    q_low = qu.original_query.lower()
+
+    # Optional fast Gemini synthesis in General Knowledge Mode (strictly unverified label)
+    if settings.GEMINI_API_KEY and not partial_manual_citations:
+        try:
+            import google.generativeai as genai
+            genai.configure(api_key=settings.GEMINI_API_KEY)
+            prompt = GENERAL_KNOWLEDGE_PROMPT.format(
+                query=qu.original_query,
+                language="Arabic" if wants_arabic else "English",
+            )
+            llm = genai.GenerativeModel(settings.GEMINI_CHAT_MODEL)
+            resp = llm.generate_content(
+                prompt,
+                generation_config={"max_output_tokens": 260},
+                request_options={"timeout": 1.8},
+            )
+            txt = (resp.text or "").strip() if resp else ""
+            if txt:
+                # Guarantee zero fabricated manual citation tags slip into general knowledge answers
+                txt = re.sub(r"\[Document:[^\]]*\]?", "", txt).strip()
+                if "not verified by" not in txt.lower() and "غير موثق" not in txt:
+                    prefix = (
+                        "**معرفة هندسية عامة (غير موثقة من الكتيبات المتاحة):**\n"
+                        if wants_arabic
+                        else "**General Engineering Knowledge (Not Verified by Manuals):**\n"
+                    )
+                    txt = f"{prefix}{txt}"
+                return txt
+        except Exception:
+            pass
+
+    if qu.intent == QueryIntent.OPERATING_PRINCIPLE and (qu.equipment == "transformer" or "transformer" in q_low or "محول" in qu.original_query):
+        if wants_arabic:
+            return (
+                "ملاحظة: الكتيبات المتاحة للمحطات تركّز على التركيب والصيانة ولا تشرح مبدأ العمل الأساسي للمحول بشكل مباشر.\n\n"
+                "**معرفة هندسية عامة (غير موثقة من الكتيبات):**\n"
+                "- **الوظيفة الأساسية للمحول الكهربائي:** نقل الطاقة الكهربائية بين دائرتين عبر **الحث الكهرومغناطيسي المتبادل** (قانون فاراداي) لرفع أو خفض الجهد المتردد (AC) مع الحفاظ على التردد والعزل الكهربائي.\n"
+                "- **آلية العمل:** يمر التيار المتردد في **الملف الابتدائي** فينشئ فيضاً مغناطيسياً متغيراً داخل القلب الحديدي الرقائقي، مما يولد جهداً مستحثاً في **الملف الثانوي** يتناسب مع نسبة عدد اللفات."
+            )
+        return (
+            "The available equipment manuals cover installation, fittings, and maintenance and do not directly explain the fundamental operating principle of a transformer.\n\n"
+            "**General Engineering Knowledge (Not Verified by Manuals):**\n"
+            "- **Primary Function:** A power transformer transfers electrical energy between circuits via **electromagnetic induction** to step AC voltage up or down while maintaining frequency and galvanic isolation.\n"
+            "- **Operating Principle:** Alternating current in the **primary winding** creates a time-varying **magnetic flux** in the laminated core, which induces an alternating voltage in the **secondary winding** proportional to the winding turns ratio ($V_1/V_2 = N_1/N_2$)."
+        )
+
+    if qu.intent == QueryIntent.TECHNICAL_COMPARISON and (
+        ("oltc" in q_low and "octc" in q_low) or set(qu.comparison_entities) == {"oltc", "octc"}
+    ):
+        manual_bullets = []
+        for c in (partial_manual_citations or [])[:2]:
+            summary = _extract_clean_summary(c.excerpt, max_chars=220, query="OCTC off-circuit tap changer arcing")
+            manual_bullets.append(f"- **Manual-Supported (OCTC):** {summary} [Document: {c.document_name} | Page: {c.page_num}]")
+        manual_section = "\n".join(manual_bullets)
+        if wants_arabic:
+            return (
+                (f"**حقائق موثقة من الكتيب (OCTC فقط):**\n{manual_section}\n\n" if manual_section else "")
+                + "**سياق هندسي عام (غير موثق من الكتيب لـ OLTC):**\n"
+                "- **OCTC (مغير الجهد خارج الخدمة):** يتطلب فصل المحول وعزله تماماً عن الجهد قبل تغيير نقطة التوصيل لتجنب الشرارة الكهربائية (Arcing).\n"
+                "- **OLTC (مغير الجهد تحت الحمل):** يتيح ضبط الجهد أثناء وجود المحول في الخدمة وتحت الحمل باستخدام مفاتيح تحويل سريعة ومقاومات انتقالية دون قطع التغذية."
+            )
+        return (
+            (f"**Manual-Supported Evidence (OCTC):**\n{manual_section}\n\n" if manual_section else "")
+            + "**General Engineering Comparison Context (Not Verified by Manuals for OLTC):**\n"
+            "- **OCTC (Off-Circuit Tap Changer):** Must ONLY be operated when the transformer is completely de-energized and isolated; operating under load risks severe arcing and failure.\n"
+            "- **OLTC (On-Load Tap Changer):** Uses diverter and selector switches with transition impedances to change voltage taps dynamically while the transformer remains energized and carrying load."
+        )
+
+    if wants_arabic:
+        return (
+            "ملاحظة: الكتيبات المتاحة لا تغطي هذا الموضوع الهندسي بشكل مباشر.\n\n"
+            "**معرفة هندسية عامة (غير موثقة من الكتيبات):**\n"
+            "يرجى مراجعة المواصفة القياسية للمشروع أو تحديد طراز المعدة المطلوب بدقة."
+        )
+    return (
+        "The retrieved manual sections do not directly explain this topic.\n\n"
+        "**General Engineering Knowledge (Not Verified by Manuals):**\n"
+        "Consult engineering theory references or specify the exact documented OEM procedure."
+    )
 
 
 def _is_toc_line(line: str) -> bool:
     """Detect dotted table-of-contents lines like '4.02.01 BDV TEST ......... 22'."""
     return "......" in line
+
+
+_LLM_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="gg_gemini")
+
+
+def _extract_table_rows_for_query(
+    citations: List[Citation],
+    qu: QueryUnderstandingResult,
+) -> Optional[str]:
+    """
+    Parse Markdown table rows from verified citations when `qu.requests_table` is true,
+    returning query-matched rows with explicit interval/group-header provenance.
+    """
+    target_tokens = [
+        tok
+        for tok in qu.topic_keywords
+        if tok not in {"maintenance", "schedule", "intervals", "interval", "frequency", "inspection"}
+    ]
+    all_rows: List[Tuple[str, str, str, str, str, Citation]] = []
+    seen_row_keys = set()
+
+    for cit in citations:
+        current_freq = ""
+        freq_source_row = ""
+        for line in cit.excerpt.splitlines():
+            stripped = line.strip()
+            if not stripped.startswith("|") or stripped.endswith("|"):
+                if not (stripped.startswith("|") and "|" in stripped[1:]):
+                    continue
+            cells = [c.strip() for c in stripped.strip("|").split("|")]
+            if len(cells) < 3:
+                continue
+            if all(set(c) <= {"-", " ", ":"} for c in cells if c) or cells[0].lower() in {"sr. no.", "#", "sr."}:
+                continue
+            row_id = cells[0]
+            freq_cell = cells[1] if len(cells) > 1 else ""
+            item_cell = cells[2] if len(cells) > 2 else ""
+            notes_cell = cells[3] if len(cells) > 3 else ""
+            action_cell = cells[4] if len(cells) > 4 else ""
+            if freq_cell:
+                current_freq = freq_cell
+                freq_source_row = row_id
+            effective_freq = (
+                freq_cell
+                if freq_cell
+                else (
+                    f"{current_freq} (merged cell group from Row {freq_source_row})"
+                    if current_freq
+                    else "Not specified"
+                )
+            )
+            key = (cit.document_name, cit.page_num, row_id, item_cell.lower())
+            if item_cell and key not in seen_row_keys:
+                seen_row_keys.add(key)
+                all_rows.append((row_id, effective_freq, item_cell, notes_cell, action_cell, cit))
+
+    if not all_rows:
+        return None
+
+    matched_rows = [
+        r
+        for r in all_rows
+        if target_tokens
+        and all(
+            t in f"{r[2]} {r[3]} {r[4]}".lower()
+            for t in target_tokens
+        )
+    ]
+    if not matched_rows and target_tokens:
+        matched_rows = [
+            r
+            for r in all_rows
+            if any(t in f"{r[2]} {r[3]} {r[4]}".lower() for t in target_tokens)
+        ]
+
+    selected = matched_rows if matched_rows else all_rows[:12]
+    lines: List[str] = []
+    for row_id, freq, item, notes, action, cit in selected:
+        detail = f" — Notes: {notes}" if notes and notes != "-" else ""
+        act = f" — Action: {action}" if action else ""
+        lines.append(
+            f"- **Row {row_id} — {item}:** Interval: **{freq}**{detail}{act} [Document: {cit.document_name} | Page: {cit.page_num}]"
+        )
+    return "\n".join(lines) if lines else None
 
 
 def _extract_clean_summary(
@@ -368,107 +637,340 @@ def generate_grounded_answer(
     similarity_threshold: Optional[float] = None,
     search_query: Optional[str] = None,
     output_language: Optional[str] = None,
+    provenance_tracker: Optional[Any] = None,
+    query_understanding: Optional[QueryUnderstandingResult] = None,
+    relevance_report: Optional[RetrievalRelevanceReport] = None,
+    had_raw_candidates: bool = True,
 ) -> QueryResponse:
     """
-    Synthesize a grounded answer response in English or Arabic.
-    If retrieved citations are empty or maximum similarity is below threshold,
-    strictly enforces the ungrounded fallback message to eliminate hallucinations.
+    Synthesize a verified, partially-supported, general-knowledge, or insufficient-evidence
+    answer in English or Arabic after strict provenance, relevance, and claim checks.
     """
     threshold = similarity_threshold or settings.SIMILARITY_THRESHOLD
-    effective_search_query = search_query or query
+    qu = query_understanding or understand_query(
+        query,
+        language=output_language,
+    )
+    effective_search_query = search_query or qu.primary_search_query or query
     _, detected_lang = resolve_search_query_and_language(query, language=output_language)
     wants_arabic = detected_lang == "ar"
+    t_prov0 = time.perf_counter()
+
+    def _audit_and_return(
+        *,
+        ans: str,
+        emitted: List[Citation],
+        status_enum: VerificationStatus,
+        reason: str,
+        max_s: float,
+        rej_cnt: int,
+    ) -> QueryResponse:
+        fully_verified = status_enum == VerificationStatus.VERIFIED_MANUAL_ANSWER
+        if provenance_tracker is not None and hasattr(provenance_tracker, "track_query_audit"):
+            provenance_tracker.track_query_audit(
+                query=query,
+                verified_count=len(emitted) if fully_verified else 0,
+                rejected_count=rej_cnt,
+                max_similarity=max_s,
+                extraction_ms=round((time.perf_counter() - t_prov0) * 1000.0, 4),
+                is_grounded=fully_verified,
+            )
+        imgs: List[str] = []
+        for c in emitted:
+            for img in c.images:
+                if img not in imgs:
+                    imgs.append(img)
+        return QueryResponse(
+            query=query,
+            answer=ans,
+            citations=emitted,
+            images=imgs,
+            is_grounded=fully_verified,
+            verification_status=status_enum.value,
+            status_reason=reason,
+            max_similarity=max_s,
+        )
 
     if not citations:
-        return QueryResponse(
-            query=query,
-            answer=UNGROUNDED_FALLBACK_MESSAGE_AR if wants_arabic else UNGROUNDED_FALLBACK_MESSAGE,
-            citations=[],
-            is_grounded=False,
-            max_similarity=0.0,
+        if qu.allows_general_knowledge_fallback:
+            gk_answer = _generate_general_knowledge_fallback(qu, wants_arabic)
+            return _audit_and_return(
+                ans=gk_answer,
+                emitted=[],
+                status_enum=VerificationStatus.GENERAL_KNOWLEDGE_ANSWER,
+                reason="Ingested OEM manuals did not contain direct evidence; provided unverified general engineering knowledge.",
+                max_s=0.0,
+                rej_cnt=relevance_report.rejected_count if relevance_report else 0,
+            )
+        no_raw = not had_raw_candidates
+        return _audit_and_return(
+            ans=UNGROUNDED_FALLBACK_MESSAGE_AR if wants_arabic else UNGROUNDED_FALLBACK_MESSAGE,
+            emitted=[],
+            status_enum=VerificationStatus.RETRIEVAL_FAILED if no_raw else VerificationStatus.INSUFFICIENT_EVIDENCE,
+            reason=(
+                "No candidate manual chunks were retrieved."
+                if no_raw
+                else (relevance_report.status_reason if relevance_report and relevance_report.status_reason else "Retrieved manual passages did not answer the question.")
+            ),
+            max_s=0.0,
+            rej_cnt=relevance_report.rejected_count if relevance_report else 0,
         )
 
-    max_sim = max(c.similarity_score for c in citations)
+    # Filter through OEM page index provenance AND intent/topic relevance validator
+    verified_citations: List[Citation] = []
+    rejected_count = relevance_report.rejected_count if relevance_report else 0
+    rejection_reasons: List[str] = []
 
-    # Check if context meets the cosine similarity confidence threshold
-    if max_sim < threshold:
-        return QueryResponse(
-            query=query,
-            answer=UNGROUNDED_FALLBACK_MESSAGE_AR if wants_arabic else UNGROUNDED_FALLBACK_MESSAGE,
-            citations=citations,
-            is_grounded=False,
-            max_similarity=max_sim,
-        )
-
-    # Synthesize concise, deduplicated points (max 3 pages) without duplicating full excerpts
-    grounded_points = []
-    seen_pages = set()
     for cit in citations:
-        if cit.similarity_score < threshold:
-            continue
-        page_key = (cit.document_name, cit.page_num)
-        if page_key in seen_pages:
-            continue
-        seen_pages.add(page_key)
-
-        summary = _extract_clean_summary(cit.excerpt, max_chars=280, query=effective_search_query)
-        if wants_arabic:
-            arabic_exp = _translate_to_arabic_grounded(summary)
-            grounded_points.append(
-                f"📄 صفحة {cit.page_num} ({cit.manufacturer}):\n  {arabic_exp}"
+        if provenance_tracker is not None and not provenance_tracker.is_empty():
+            ok_prov, prov_reason = provenance_tracker.verify_page(
+                filename=cit.document_name,
+                page_num=cit.page_num,
+                manual_id=cit.manual_id,
+                excerpt=cit.excerpt,
             )
-        else:
-            grounded_points.append(
-                f"- [Page {cit.page_num}] {summary} [Document: {cit.document_name} | Page: {cit.page_num}]"
-            )
-        if len(grounded_points) >= 3:
-            break
+            if not ok_prov:
+                rejected_count += 1
+                rejection_reasons.append(prov_reason)
+                continue
 
-    if not grounded_points:
-        answer = UNGROUNDED_FALLBACK_MESSAGE_AR if wants_arabic else UNGROUNDED_FALLBACK_MESSAGE
-        is_grounded = False
+        rel = validate_chunk_relevance(
+            cit.excerpt,
+            {
+                "document_name": cit.document_name,
+                "manual_id": cit.manual_id,
+                "manufacturer": cit.manufacturer,
+                "asset_type": cit.asset_type,
+                "page_num": cit.page_num,
+            },
+            qu,
+            dense_score=cit.similarity_score,
+            min_relevance_score=settings.RELEVANCE_THRESHOLD,
+        )
+        if not rel.is_relevant:
+            rejected_count += 1
+            if rel.rejection_reason:
+                rejection_reasons.append(rel.rejection_reason)
+            continue
+
+        cit.relevance_score = rel.relevance_score
+        cit.verified = True
+        verified_citations.append(cit)
+
+    max_raw_sim = round(max((c.similarity_score for c in citations), default=0.0), 4)
+    if not verified_citations:
+        if qu.allows_general_knowledge_fallback:
+            gk_answer = _generate_general_knowledge_fallback(qu, wants_arabic)
+            return _audit_and_return(
+                ans=gk_answer,
+                emitted=[],
+                status_enum=VerificationStatus.GENERAL_KNOWLEDGE_ANSWER,
+                reason=rejection_reasons[0] if rejection_reasons else "Manual passages were irrelevant to question intent; responded using general engineering knowledge.",
+                max_s=max_raw_sim,
+                rej_cnt=rejected_count,
+            )
+        return _audit_and_return(
+            ans=UNGROUNDED_FALLBACK_MESSAGE_AR if wants_arabic else UNGROUNDED_FALLBACK_MESSAGE,
+            emitted=[],
+            status_enum=VerificationStatus.INSUFFICIENT_EVIDENCE,
+            reason=rejection_reasons[0] if rejection_reasons else "Retrieved citations failed provenance or relevance checks.",
+            max_s=max_raw_sim,
+            rej_cnt=rejected_count,
+        )
+
+    citations = verified_citations
+    max_sim = round(max(c.similarity_score for c in citations), 4)
+
+    # Check if context meets similarity threshold (relax slightly only when relevance_score is strong & dual-matched)
+    above_threshold = [c for c in citations if c.similarity_score >= threshold]
+    if not above_threshold:
+        if qu.allows_general_knowledge_fallback:
+            gk_answer = _generate_general_knowledge_fallback(qu, wants_arabic)
+            return _audit_and_return(
+                ans=gk_answer,
+                emitted=[],
+                status_enum=VerificationStatus.GENERAL_KNOWLEDGE_ANSWER,
+                reason=f"Manual passages scored {max_sim:.2f} (< {threshold:.2f}); provided general knowledge answer.",
+                max_s=max_sim,
+                rej_cnt=rejected_count,
+            )
+        return _audit_and_return(
+            ans=UNGROUNDED_FALLBACK_MESSAGE_AR if wants_arabic else UNGROUNDED_FALLBACK_MESSAGE,
+            emitted=[],
+            status_enum=VerificationStatus.INSUFFICIENT_EVIDENCE,
+            reason=f"Highest verified similarity ({max_sim:.2f}) fell below threshold {threshold:.2f}.",
+            max_s=max_sim,
+            rej_cnt=rejected_count,
+        )
+
+    valid_citations = above_threshold
+
+    # Handle partial comparison (e.g. OLTC vs OCTC where OCTC is manual-documented and OLTC uses general engineering context)
+    is_partial_comp = bool(relevance_report and relevance_report.is_partial_comparison)
+    if not is_partial_comp and qu.intent == QueryIntent.TECHNICAL_COMPARISON and len(qu.comparison_entities) >= 2:
+        joined_excerpts = " ".join(c.excerpt.lower() for c in valid_citations)
+        covered_ents = [e for e in qu.comparison_entities if e in joined_excerpts]
+        if 0 < len(covered_ents) < len(qu.comparison_entities):
+            is_partial_comp = True
+
+    if is_partial_comp:
+        partial_answer = _generate_general_knowledge_fallback(
+            qu,
+            wants_arabic,
+            partial_manual_citations=valid_citations,
+        )
+        return _audit_and_return(
+            ans=partial_answer,
+            emitted=valid_citations,
+            status_enum=VerificationStatus.PARTIALLY_SUPPORTED,
+            reason=(
+                relevance_report.status_reason
+                if relevance_report and relevance_report.status_reason
+                else "Manual covers part of the comparison; supplemental general knowledge provided."
+            ),
+            max_s=max_sim,
+            rej_cnt=rejected_count,
+        )
+
+    # Synthesize concise, deduplicated points (max 3 pages) directly addressing query intent
+    table_fallback = (
+        _extract_table_rows_for_query(valid_citations, qu)
+        if (qu.requests_table or qu.requested_page is not None)
+        else None
+    )
+    grounded_points = []
+    if table_fallback and not wants_arabic:
+        grounded_points.append(table_fallback)
     else:
-        top_cit = citations[0]
-        if wants_arabic:
-            header = (
-                f"ملخص التوثيق الرسمي لـ {top_cit.manufacturer} ({top_cit.asset_type}) — "
-                "اضغط على أرقام الصفحات بالأسفل لعرض الكتيب الأصلي:"
+        seen_pages = set()
+        for cit in valid_citations:
+            page_key = (cit.document_name, cit.page_num)
+            if page_key in seen_pages:
+                continue
+            seen_pages.add(page_key)
+
+            summary = _extract_clean_summary(
+                cit.excerpt,
+                max_chars=900 if qu.requests_table else 280,
+                query=effective_search_query,
             )
-        else:
-            header = f"Based on verified substation equipment documentation for {top_cit.manufacturer} ({top_cit.asset_type}):"
-        answer = f"{header}\n\n" + "\n\n".join(grounded_points)
-        is_grounded = True
-
-        # Optional LLM synthesis when GEMINI_API_KEY is configured
-        if settings.GEMINI_API_KEY:
-            try:
-                import google.generativeai as genai
-                genai.configure(api_key=settings.GEMINI_API_KEY)
-                llm = genai.GenerativeModel("gemini-3.8-flash")
-                qa_prompt = build_qa_prompt(
-                    query=query,
-                    citations=citations,
-                    output_language=detected_lang,
+            if wants_arabic:
+                arabic_exp = _translate_to_arabic_grounded(summary)
+                grounded_points.append(
+                    f"📄 صفحة {cit.page_num} ({cit.manufacturer}):\n  {arabic_exp}"
                 )
-                resp = llm.generate_content(qa_prompt, request_options={"timeout": 4})
-                if resp and resp.text and resp.text.strip():
-                    answer = resp.text.strip()
-                    is_grounded = UNGROUNDED_FALLBACK_MESSAGE not in answer
-            except Exception:
-                pass
+            else:
+                grounded_points.append(
+                    f"- [Page {cit.page_num}] {summary} [Document: {cit.document_name} | Page: {cit.page_num}]"
+                )
+            if len(grounded_points) >= 3:
+                break
 
-    valid_citations = [c for c in citations if c.similarity_score >= threshold]
-    relevant_images: List[str] = []
-    for c in valid_citations:
-        for img in c.images:
-            if img not in relevant_images:
-                relevant_images.append(img)
+    top_cit = valid_citations[0]
+    if wants_arabic:
+        header = (
+            f"ملخص التوثيق الرسمي لـ {top_cit.manufacturer} ({top_cit.asset_type}) — "
+            "اضغط على أرقام الصفحات بالأسفل لعرض الكتيب الأصلي:"
+        )
+    else:
+        header = f"Based on verified substation equipment documentation for {top_cit.manufacturer} ({top_cit.asset_type}):"
+    answer = f"{header}\n\n" + "\n\n".join(grounded_points)
+    final_status = VerificationStatus.VERIFIED_MANUAL_ANSWER
+    status_reason = "Verified against relevant OEM equipment manual passages."
 
-    return QueryResponse(
-        query=query,
-        answer=answer,
-        citations=valid_citations,
-        images=relevant_images,
-        is_grounded=is_grounded,
-        max_similarity=max_sim,
+    # Optional LLM synthesis when GEMINI_API_KEY is configured, bounded strictly by wall-clock Future timeout
+    if settings.GEMINI_API_KEY:
+        try:
+            import google.generativeai as genai
+            from ..rag.citation_engine import CitationVerificationEngine
+            from ..rag.provenance_tracker import ProvenanceTracker
+
+            genai.configure(api_key=settings.GEMINI_API_KEY)
+            qa_prompt = build_qa_prompt(
+                query=query,
+                citations=valid_citations,
+                output_language=detected_lang,
+                qu=qu,
+            )
+            max_tokens = 450 if (qu.requested_page is not None or qu.requests_table) else 300
+            wall_timeout = 1.9
+
+            def _call_gemini() -> str:
+                llm = genai.GenerativeModel(settings.GEMINI_CHAT_MODEL)
+                resp = llm.generate_content(
+                    qa_prompt,
+                    generation_config={"max_output_tokens": max_tokens},
+                    request_options={"timeout": wall_timeout},
+                )
+                return (resp.text or "").strip() if resp else ""
+
+            future = _LLM_EXECUTOR.submit(_call_gemini)
+            try:
+                raw_llm_text = future.result(timeout=wall_timeout)
+            except (FuturesTimeoutError, Exception):
+                raw_llm_text = ""
+
+            if raw_llm_text:
+                if UNGROUNDED_FALLBACK_MESSAGE in raw_llm_text:
+                    if qu.allows_general_knowledge_fallback:
+                        answer = _generate_general_knowledge_fallback(qu, wants_arabic)
+                        valid_citations = []
+                        final_status = VerificationStatus.GENERAL_KNOWLEDGE_ANSWER
+                        status_reason = "Manual passages did not directly answer the question; provided general knowledge."
+                    else:
+                        answer = UNGROUNDED_FALLBACK_MESSAGE_AR if wants_arabic else UNGROUNDED_FALLBACK_MESSAGE
+                        valid_citations = []
+                        final_status = VerificationStatus.INSUFFICIENT_EVIDENCE
+                        status_reason = "Synthesizer determined retrieved manual passages lacked sufficient evidence."
+                else:
+                    # Verify inline citations + claim-to-passage support
+                    verifier_tracker = provenance_tracker
+                    if verifier_tracker is None or verifier_tracker.is_empty():
+                        verifier_tracker = ProvenanceTracker()
+                        for c in valid_citations:
+                            verifier_tracker.register_manual(
+                                manual_id=c.manual_id,
+                                filename=c.document_name,
+                                valid_pages=[c.page_num],
+                                total_pages=max(1, c.page_num),
+                                manufacturer=c.manufacturer,
+                                asset_type=c.asset_type,
+                            )
+                    verifier = CitationVerificationEngine(
+                        provenance_tracker=verifier_tracker,
+                        similarity_threshold=threshold,
+                    )
+                    cit_by_pair = {(c.document_name.lower(), c.page_num): c for c in valid_citations}
+                    cleaned_answer, _hallucinations = verifier._verify_inline_citations(
+                        raw_llm_text, allowed_pairs=set(cit_by_pair.keys())
+                    )
+                    cleaned_answer = re.sub(r"\[Document:[^\]]*$", "", cleaned_answer).rstrip()
+
+                    unsupported_lines = 0
+                    for line in cleaned_answer.splitlines():
+                        m = re.search(r"\[Document:\s*([^|\]]+?)\s*\|\s*Page:\s*(\d+)\]", line)
+                        if m:
+                            key = (m.group(1).strip().lower(), int(m.group(2)))
+                            matched_cit = cit_by_pair.get(key)
+                            if matched_cit:
+                                claim_txt = re.sub(r"\[Document:[^\]]+\]", "", line).strip()
+                                ok_claim, _ = verify_claim_support(claim_txt, matched_cit.excerpt)
+                                if not ok_claim and len(claim_txt) > 25:
+                                    unsupported_lines += 1
+
+                    if cleaned_answer:
+                        answer = cleaned_answer
+                        if unsupported_lines > 0:
+                            final_status = VerificationStatus.PARTIALLY_SUPPORTED
+                            status_reason = "Some claims in the synthesized answer exceeded direct passage evidence."
+        except Exception:
+            pass
+
+    return _audit_and_return(
+        ans=answer,
+        emitted=valid_citations,
+        status_enum=final_status,
+        reason=status_reason,
+        max_s=max_sim,
+        rej_cnt=rejected_count,
     )

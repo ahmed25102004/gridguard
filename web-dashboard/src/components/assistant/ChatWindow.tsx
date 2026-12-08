@@ -1,23 +1,45 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Bot,
+  Check,
+  Copy,
+  GripVertical,
+  History,
+  Languages,
+  Maximize2,
+  MessageSquare,
+  Minimize2,
+  Pencil,
   RefreshCw,
+  Search,
   Send,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  SquarePen,
+  Trash2,
   Wrench,
-  Languages,
+  X,
 } from "lucide-react";
 import {
   AssistantQueryResponse,
+  ChatSessionSummary,
   CitationBadgeData,
+  QALogItem,
+  VerificationStatus,
+  deleteChatSession,
+  getChatSessionDetail,
+  listChatSessions,
   queryAssistant,
+  renameChatSession,
 } from "../../lib/api/assistant";
-import { ApiError } from "../../lib/api/client";
+import { ApiError, getAccessToken } from "../../lib/api/client";
 import { CitationBadge } from "./CitationBadge";
+
+const ACTIVE_SESSION_STORAGE_KEY = "gridguard_active_chat_session_id";
 
 export interface ChatMessage {
   id: string;
@@ -26,12 +48,18 @@ export interface ChatMessage {
   timestamp: string;
   citations?: CitationBadgeData[];
   isGrounded?: boolean;
+  verificationStatus?: VerificationStatus;
+  statusReason?: string | null;
   latencyMs?: number;
   queryForRetry?: string;
 }
 
 interface ChatWindowProps {
   theme?: "dark" | "light";
+  isOpen?: boolean;
+  isExpanded?: boolean;
+  onToggleExpand?: () => void;
+  onClose?: () => void;
   assetId?: number;
   onAssetIdChange?: (assetId: number | undefined) => void;
   initialMessages?: ChatMessage[];
@@ -41,16 +69,202 @@ interface ChatWindowProps {
   pendingQuery?: string | null;
   onPendingQueryConsumed?: () => void;
   onClearContext?: () => void;
+  activeWorkOrderTitle?: string | null;
+  onInsertToWorkOrder?: (noteText: string) => void;
 }
 
-const SUGGESTED_PROMPTS = [
-  "Buchholz relay gas alarm troubleshooting",
-  "Siemens 8DA10 SF6 gas pressure density monitor",
-  "Transformer oil BDV dielectric breakdown limit",
-];
+function formatMessageTime(isoOrDate: string): string {
+  const parsed = new Date(isoOrDate);
+  if (Number.isNaN(parsed.getTime())) return isoOrDate;
+  return parsed.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function formatSessionTimestamp(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return "";
+  return parsed.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function mapQALogsToChatMessages(items: QALogItem[]): ChatMessage[] {
+  const mapped: ChatMessage[] = [];
+  for (const item of items) {
+    const formattedTime = formatMessageTime(item.timestamp);
+    mapped.push({
+      id: `user-log-${item.id}`,
+      role: "user",
+      content: item.query,
+      timestamp: formattedTime,
+    });
+    mapped.push({
+      id: `ai-log-${item.id}`,
+      role: "assistant",
+      content: item.ai_response,
+      timestamp: formattedTime,
+      citations: item.citations ?? [],
+      isGrounded: item.is_grounded,
+      verificationStatus:
+        item.verification_status ??
+        (item.is_grounded ? "Verified Manual Answer" : "Insufficient Evidence"),
+      statusReason: item.status_reason ?? null,
+      latencyMs: item.latency_ms ?? undefined,
+      queryForRetry: item.query,
+    });
+  }
+  return mapped;
+}
+
+/**
+ * Render inline rich tokens inside text (`**bold**`, `` `code` ``, and `[Document: ... | Page: N]`).
+ */
+function renderInlineTokens(text: string): React.ReactNode[] {
+  const tokenRegex =
+    /(\[Document:\s*([^|\]]+?)\s*\|\s*Page:\s*(\d+)\]|`[^`]+`|\*\*[^*]+\*\*)/g;
+  const parts: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let keyIdx = 0;
+
+  while ((match = tokenRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (match[2] && match[3]) {
+      parts.push(
+        <span
+          key={`cit-${keyIdx++}`}
+          title={`${match[2].trim()} — Page ${match[3]}`}
+          className="inline-flex items-center mx-0.5 px-1.5 py-0.5 rounded-md bg-[#1B2029] border border-[#2C3342] text-[#93C5FD] font-mono text-[11px] align-baseline"
+        >
+          p.{match[3]}
+        </span>
+      );
+    } else if (token.startsWith("`") && token.endsWith("`")) {
+      parts.push(
+        <code
+          key={`code-${keyIdx++}`}
+          className="mx-0.5 px-1.5 py-0.5 rounded-md bg-[#1B2029] border border-[#2C3342] text-[#E5E7EB] font-mono text-[12px]"
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    } else if (token.startsWith("**") && token.endsWith("**")) {
+      parts.push(
+        <strong key={`bold-${keyIdx++}`} className="font-semibold text-white">
+          {token.slice(2, -2)}
+        </strong>
+      );
+    }
+    lastIndex = match.index + token.length;
+  }
+
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts;
+}
+
+function FormattedAnswerBody({ content }: { content: string }) {
+  const lines = content.split("\n");
+  const elements: React.ReactNode[] = [];
+  let listItems: { ordered: boolean; text: string }[] = [];
+  let blockKey = 0;
+
+  const flushList = () => {
+    if (listItems.length === 0) return;
+    const isOrdered = listItems[0].ordered;
+    const ListTag = isOrdered ? "ol" : "ul";
+    elements.push(
+      <ListTag
+        key={`list-${blockKey++}`}
+        className={`${
+          isOrdered ? "list-decimal" : "list-disc"
+        } pl-5 space-y-2 text-[13.5px] leading-[1.65] text-[#D1D5DB] marker:text-[#8B949E]`}
+      >
+        {listItems.map((item, idx) => (
+          <li key={idx} dir="auto" className="pl-1">
+            {renderInlineTokens(item.text)}
+          </li>
+        ))}
+      </ListTag>
+    );
+    listItems = [];
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      flushList();
+      continue;
+    }
+
+    const bulletMatch = trimmed.match(/^(?:[-*•]\s+)(.+)$/);
+    const orderedMatch = trimmed.match(/^(?:\d+[.)]\s+)(.+)$/);
+
+    if (bulletMatch) {
+      if (listItems.length > 0 && listItems[0].ordered) flushList();
+      listItems.push({ ordered: false, text: bulletMatch[1] });
+      continue;
+    }
+
+    if (orderedMatch) {
+      if (listItems.length > 0 && !listItems[0].ordered) flushList();
+      listItems.push({ ordered: true, text: orderedMatch[1] });
+      continue;
+    }
+
+    flushList();
+
+    if (trimmed.startsWith("### ") || trimmed.startsWith("## ")) {
+      const headingText = trimmed.replace(/^#{2,3}\s+/, "");
+      elements.push(
+        <h4
+          key={`h-${blockKey++}`}
+          dir="auto"
+          className="text-[14px] font-semibold text-white pt-1"
+        >
+          {renderInlineTokens(headingText)}
+        </h4>
+      );
+    } else if (trimmed.startsWith("📄")) {
+      elements.push(
+        <div
+          key={`src-${blockKey++}`}
+          dir="auto"
+          className="text-[12px] font-semibold text-[#93C5FD] pt-1"
+        >
+          {renderInlineTokens(trimmed)}
+        </div>
+      );
+    } else {
+      elements.push(
+        <p
+          key={`p-${blockKey++}`}
+          dir="auto"
+          className="text-[13.5px] leading-[1.68] text-[#E5E7EB]"
+        >
+          {renderInlineTokens(trimmed)}
+        </p>
+      );
+    }
+  }
+
+  flushList();
+
+  return <div className="space-y-3">{elements}</div>;
+}
 
 export function ChatWindow({
   theme = "light",
+  isOpen = true,
+  isExpanded = false,
+  onToggleExpand,
+  onClose,
   assetId,
   onAssetIdChange,
   initialMessages = [],
@@ -60,6 +274,8 @@ export function ChatWindow({
   pendingQuery,
   onPendingQueryConsumed,
   onClearContext,
+  activeWorkOrderTitle,
+  onInsertToWorkOrder,
 }: ChatWindowProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [inputValue, setInputValue] = useState("");
@@ -68,32 +284,211 @@ export function ChatWindow({
   );
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+
+  // Multi-chat & per-user persistent session state
+  const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<number | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyFilter, setHistoryFilter] = useState("");
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [loadingSessionId, setLoadingSessionId] = useState<number | null>(null);
+  const [editingSessionId, setEditingSessionId] = useState<number | null>(null);
+  const [editingTitle, setEditingTitle] = useState("");
+
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const lastConsumedPendingRef = useRef<string | null>(null);
+  const restoredOnceRef = useRef(false);
 
   useEffect(() => {
     setAssetInput(assetId ? String(assetId) : "");
   }, [assetId]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, loading]);
+    if (!historyOpen) {
+      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [messages, loading, historyOpen]);
+
+  const activeSessionTitle = useMemo(() => {
+    if (!activeSessionId) return "GridGuard AI Copilot";
+    return (
+      sessions.find((s) => s.id === activeSessionId)?.title ??
+      "GridGuard AI Copilot"
+    );
+  }, [activeSessionId, sessions]);
+
+  const filteredSessions = useMemo(() => {
+    const q = historyFilter.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter(
+      (s) =>
+        s.title.toLowerCase().includes(q) ||
+        (s.last_query ?? "").toLowerCase().includes(q)
+    );
+  }, [sessions, historyFilter]);
+
+  const loadSession = useCallback(
+    async (sessionId: number) => {
+      setLoadingSessionId(sessionId);
+      setErrorMsg(null);
+      try {
+        const detail = await getChatSessionDetail(sessionId);
+        setActiveSessionId(detail.id);
+        setMessages(mapQALogsToChatMessages(detail.messages));
+        if (detail.asset_id) {
+          setAssetInput(String(detail.asset_id));
+          onAssetIdChange?.(detail.asset_id);
+        }
+        if (typeof window !== "undefined") {
+          localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, String(detail.id));
+        }
+        setHistoryOpen(false);
+      } catch (err: unknown) {
+        if (err instanceof ApiError && err.status === 404) {
+          if (typeof window !== "undefined") {
+            localStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+          }
+          setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+        } else if (err instanceof ApiError) {
+          setErrorMsg(err.detail);
+        } else {
+          setErrorMsg("Unable to load saved chat conversation.");
+        }
+      } finally {
+        setLoadingSessionId(null);
+      }
+    },
+    [onAssetIdChange]
+  );
+
+  const refreshSessions = useCallback(
+    async (opts?: { autoRestore?: boolean }) => {
+      if (!getAccessToken()) return;
+      setLoadingHistory(true);
+      try {
+        const list = await listChatSessions(undefined, 50);
+        setSessions(list);
+
+        if (opts?.autoRestore && !restoredOnceRef.current && list.length > 0) {
+          restoredOnceRef.current = true;
+          const savedRaw =
+            typeof window !== "undefined"
+              ? localStorage.getItem(ACTIVE_SESSION_STORAGE_KEY)
+              : null;
+          const savedId = savedRaw ? Number(savedRaw) : NaN;
+          const match = list.find((s) => s.id === savedId) ?? list[0];
+          if (match) {
+            await loadSession(match.id);
+          }
+        }
+      } catch {
+        // Ignore transient history sync failures so chat stays usable.
+      } finally {
+        setLoadingHistory(false);
+      }
+    },
+    [loadSession]
+  );
+
+  useEffect(() => {
+    if (!isOpen || !getAccessToken()) return;
+    const shouldRestore =
+      !restoredOnceRef.current && messages.length === 0 && !pendingQuery;
+    void refreshSessions({ autoRestore: shouldRestore });
+  }, [isOpen, messages.length, pendingQuery, refreshSessions]);
+
+  const handleStartNewChat = () => {
+    setActiveSessionId(null);
+    setMessages([]);
+    setErrorMsg(null);
+    setHistoryOpen(false);
+    setEditingSessionId(null);
+    restoredOnceRef.current = true;
+    if (typeof window !== "undefined") {
+      localStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+    }
+  };
+
+  const handleRenameSubmit = async (sessionId: number) => {
+    const clean = editingTitle.trim();
+    if (!clean) {
+      setEditingSessionId(null);
+      return;
+    }
+    try {
+      const updated = await renameChatSession(sessionId, clean);
+      setSessions((prev) =>
+        prev.map((s) => (s.id === sessionId ? updated : s))
+      );
+      setEditingSessionId(null);
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof ApiError ? err.detail : "Failed to rename chat thread."
+      );
+    }
+  };
+
+  const handleDeleteSession = async (
+    e: React.MouseEvent,
+    sessionId: number
+  ) => {
+    e.stopPropagation();
+    try {
+      await deleteChatSession(sessionId);
+      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      if (activeSessionId === sessionId) {
+        handleStartNewChat();
+      }
+    } catch (err: unknown) {
+      setErrorMsg(
+        err instanceof ApiError ? err.detail : "Failed to delete chat thread."
+      );
+    }
+  };
+
+  const handleCopyMessage = async (msgId: string, content: string) => {
+    try {
+      await navigator.clipboard?.writeText(content);
+      setCopiedMsgId(msgId);
+      setTimeout(() => {
+        setCopiedMsgId((curr) => (curr === msgId ? null : curr));
+      }, 1800);
+    } catch {
+      // Clipboard unavailable in restricted browser contexts.
+    }
+  };
 
   const handleSubmitQuery = async (
     overrideQuery?: string,
-    opts?: { language?: "en" | "ar" | "auto"; previousQuery?: string }
+    opts?: {
+      language?: "en" | "ar" | "auto";
+      previousQuery?: string;
+      forceNewSession?: boolean;
+    }
   ) => {
     const rawText = (overrideQuery ?? inputValue).trim();
     if (!rawText || loading) return;
+
+    const targetSessionId = opts?.forceNewSession ? null : activeSessionId;
+    if (opts?.forceNewSession) {
+      setActiveSessionId(null);
+      setMessages([]);
+      if (typeof window !== "undefined") {
+        localStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+      }
+    }
+    setHistoryOpen(false);
 
     const parsedAsset =
       assetInput.trim() && Number(assetInput.trim()) > 0
         ? Number(assetInput.trim())
         : undefined;
 
+    const priorMsgs = opts?.forceNewSession ? [] : messages;
     const lastTechnicalQuery =
       opts?.previousQuery ??
-      [...messages]
+      [...priorMsgs]
         .reverse()
         .find(
           (m) =>
@@ -103,7 +498,7 @@ export function ChatWindow({
             )
         )?.content ??
       contextQuery ??
-      [...messages].reverse().find((m) => m.role === "user")?.content;
+      [...priorMsgs].reverse().find((m) => m.role === "user")?.content;
 
     const userMsg: ChatMessage = {
       id: `user-${Date.now()}`,
@@ -123,6 +518,7 @@ export function ChatWindow({
     try {
       const res: AssistantQueryResponse = await queryAssistant({
         query: rawText,
+        ...(targetSessionId !== null ? { session_id: targetSessionId } : {}),
         ...(lastTechnicalQuery ? { previous_query: lastTechnicalQuery } : {}),
         ...(opts?.language ? { language: opts.language } : {}),
         asset_id: parsedAsset,
@@ -132,12 +528,13 @@ export function ChatWindow({
         id: `ai-${res.log_id}-${Date.now()}`,
         role: "assistant",
         content: res.answer,
-        timestamp: new Date(res.timestamp).toLocaleTimeString([], {
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
+        timestamp: formatMessageTime(res.timestamp),
         citations: res.citations,
         isGrounded: res.is_grounded,
+        verificationStatus:
+          res.verification_status ??
+          (res.is_grounded ? "Verified Manual Answer" : "Insufficient Evidence"),
+        statusReason: res.status_reason ?? null,
         latencyMs: res.latency_ms,
         queryForRetry:
           lastTechnicalQuery &&
@@ -147,6 +544,20 @@ export function ChatWindow({
             : rawText,
       };
       setMessages((prev) => [...prev, assistantMsg]);
+
+      if (res.session_id) {
+        setActiveSessionId(res.session_id);
+        restoredOnceRef.current = true;
+        if (typeof window !== "undefined") {
+          localStorage.setItem(
+            ACTIVE_SESSION_STORAGE_KEY,
+            String(res.session_id)
+          );
+        }
+        if (getAccessToken()) {
+          void refreshSessions({ autoRestore: false });
+        }
+      }
     } catch (err: unknown) {
       if (err instanceof ApiError) {
         if (err.status === 403) {
@@ -174,179 +585,345 @@ export function ChatWindow({
     }
     lastConsumedPendingRef.current = pendingQuery;
     onPendingQueryConsumed?.();
-    void handleSubmitQuery(pendingQuery);
+    void handleSubmitQuery(pendingQuery, { forceNewSession: true });
   }, [pendingQuery]);
 
   const canSend = !loading && inputValue.trim().length >= 3;
 
   return (
-    <div className="flex flex-col h-full min-h-0 bg-[#0B1117] text-white">
-      {/* Asset Context Filter Strip (High Contrast) */}
-      <div className="px-5 py-3 border-b border-[#263240] bg-[#101720] flex items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2 text-[#CBD5E1]">
-          <Wrench className="w-3.5 h-3.5 text-[#64B5F6]" />
-          <span className="font-semibold">Asset Context ID:</span>
-        </div>
-        <input
-          type="number"
-          min={1}
-          placeholder="Optional (e.g. 1)"
-          aria-label="Asset Context ID"
-          value={assetInput}
-          onChange={(e) => {
-            setAssetInput(e.target.value);
-            const val = Number(e.target.value);
-            onAssetIdChange?.(val > 0 ? val : undefined);
-          }}
-          className="w-36 px-3 py-1.5 rounded-xl border border-[#334155] bg-[#131B24] text-white placeholder:text-[#94A3B8] text-xs focus:outline-none focus:ring-1 focus:ring-[#64B5F6] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-        />
-      </div>
-
-      {/* Royal Blue Sync/Focus Banner (Matching Mobile Work Queue Banner) */}
-      {contextLabel && (
-        <div className="mx-4 mt-3 px-4 py-2.5 rounded-2xl bg-[#0D47A1] border border-[#1E88E5]/60 flex items-center justify-between gap-2 text-[11px] text-white shadow-sm">
-          <span className="truncate font-medium">
-            <strong>Focused Asset:</strong> {contextLabel}
+    <div className="flex flex-col h-full min-h-0 bg-[#0E1015] text-[#E5E7EB]">
+      {/* Minimal Sleek Dark IDE-Style Header Bar */}
+      <div
+        data-testid="chat-session-toolbar"
+        className="h-12 px-4 border-b border-[#1E222B] bg-[#0E1015] flex items-center justify-between gap-2 shrink-0"
+      >
+        {/* Left Controls: Grip + New Chat Icon + History Icon */}
+        <div className="flex items-center gap-1">
+          <span
+            aria-hidden="true"
+            className="p-1 text-[#6E7681] hidden sm:inline-flex"
+          >
+            <GripVertical className="w-4 h-4" />
           </span>
-          {onClearContext && (
+          <button
+            type="button"
+            data-testid="new-chat-btn"
+            aria-label="Start new chat"
+            title="New Chat"
+            onClick={handleStartNewChat}
+            className="p-2 rounded-lg text-[#9CA3AF] hover:text-white hover:bg-[#1B1F2A] transition cursor-pointer"
+          >
+            <SquarePen className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            data-testid="toggle-history-btn"
+            aria-label="Toggle chat history"
+            title="Saved Chat History"
+            onClick={() => {
+              const next = !historyOpen;
+              setHistoryOpen(next);
+              if (next && getAccessToken()) {
+                void refreshSessions({ autoRestore: false });
+              }
+            }}
+            className={`relative p-2 rounded-lg transition cursor-pointer ${
+              historyOpen
+                ? "bg-[#1B1F2A] text-white"
+                : "text-[#9CA3AF] hover:text-white hover:bg-[#1B1F2A]"
+            }`}
+          >
+            <History className="w-4 h-4" />
+            {sessions.length > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#2563EB] text-white text-[9px] font-bold flex items-center justify-center">
+                {sessions.length}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* Center Active Thread Title */}
+        <div
+          dir="auto"
+          title={activeSessionTitle}
+          className="flex-1 min-w-0 text-center px-2 text-xs font-medium text-[#9CA3AF] truncate"
+        >
+          {activeSessionTitle}
+        </div>
+
+        {/* Right Window Controls: Expand + Close */}
+        <div className="flex items-center gap-1">
+          {onToggleExpand && (
             <button
               type="button"
-              onClick={onClearContext}
-              aria-label="Clear focused asset context"
-              className="text-[#E3F2FD] hover:text-white shrink-0 px-1 cursor-pointer"
+              aria-label={isExpanded ? "Collapse assistant panel" : "Expand assistant panel"}
+              title={isExpanded ? "Restore side panel size" : "Expand panel"}
+              onClick={onToggleExpand}
+              className="hidden sm:inline-flex p-2 rounded-lg text-[#9CA3AF] hover:text-white hover:bg-[#1B1F2A] transition cursor-pointer"
             >
-              ✕
+              {isExpanded ? (
+                <Minimize2 className="w-4 h-4" />
+              ) : (
+                <Maximize2 className="w-4 h-4" />
+              )}
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              aria-label="Close AI Assistant"
+              title="Close"
+              onClick={onClose}
+              className="p-2 rounded-lg text-[#9CA3AF] hover:text-white hover:bg-[#1B1F2A] transition cursor-pointer"
+            >
+              <X className="w-4 h-4" />
             </button>
           )}
         </div>
-      )}
+      </div>
 
-      {/* Scrollable Chat Messages */}
-      <div className="flex-1 overflow-y-auto p-5 space-y-4">
-        {messages.length === 0 && (
-          <div className="space-y-4 py-1">
-            <div className="p-5 rounded-2xl border border-[#263240] bg-[#131B24] space-y-2">
-              <div className="flex items-center gap-2 text-xs font-bold text-[#64B5F6]">
-                <Sparkles className="w-4 h-4" />
-                <span>Substation AI Maintenance Copilot</span>
-              </div>
-              <p className="text-xs text-[#CBD5E1] leading-relaxed">
-                Ask diagnostic or repair questions across ABB, Siemens, and
-                Schneider OEM manuals. Answers include clickable citations that
-                jump directly to the source manual page.
+      {/* Main Content Area: Either History Panel OR Spacious Conversation Stream */}
+      {historyOpen ? (
+        <div
+          data-testid="chat-history-panel"
+          className="flex-1 overflow-y-auto px-5 py-4 space-y-3 bg-[#0E1015]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#8B949E]">
+              Saved Conversations
+            </h3>
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(false)}
+              aria-label="Close chat history"
+              className="text-xs text-[#8B949E] hover:text-white p-1 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {sessions.length > 0 && (
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[#6E7681] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={historyFilter}
+                onChange={(e) => setHistoryFilter(e.target.value)}
+                placeholder="Search saved conversations..."
+                aria-label="Search saved conversations"
+                className="w-full pl-8 pr-3 py-2 rounded-xl border border-[#252A36] bg-[#14171F] text-xs text-white placeholder:text-[#6E7681] focus:outline-none focus:border-[#4B5563]"
+              />
+            </div>
+          )}
+
+          {loadingHistory && sessions.length === 0 ? (
+            <div className="p-4 rounded-xl border border-[#252A36] bg-[#14171F] text-xs text-[#8B949E]">
+              Loading your saved chats...
+            </div>
+          ) : filteredSessions.length === 0 ? (
+            <div className="p-6 rounded-xl border border-[#252A36] bg-[#14171F] text-center space-y-2">
+              <MessageSquare className="w-6 h-6 text-[#93C5FD] mx-auto opacity-80" />
+              <p className="text-xs text-[#9CA3AF]">
+                {sessions.length === 0
+                  ? "No saved chats yet. Ask any question below to start your first saved thread."
+                  : "No matching chats found."}
               </p>
             </div>
-
-            <div className="space-y-2.5">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-[#94A3B8]">
-                Quick Technician Prompts
-              </div>
-              <div className="flex flex-col gap-2">
-                {SUGGESTED_PROMPTS.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    onClick={() => handleSubmitQuery(prompt)}
-                    className="text-left px-4 py-3 rounded-2xl border border-[#263240] bg-[#131B24] text-white hover:border-[#64B5F6] hover:bg-[#1E2631] text-xs font-medium transition cursor-pointer"
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {messages.map((msg) =>
-          msg.role === "user" ? (
-            <div key={msg.id} className="flex flex-col items-end space-y-1">
-              <div className="max-w-[85%] px-4 py-3 rounded-2xl rounded-br-sm bg-[#1565C0] text-white text-xs font-medium leading-relaxed shadow-sm">
-                {msg.content}
-              </div>
-              <span className="text-[10px] text-[#94A3B8] px-1">
-                {msg.timestamp}
-              </span>
-            </div>
           ) : (
-            <div key={msg.id} className="flex flex-col items-start space-y-1.5">
-              <div className="w-full p-4 rounded-2xl rounded-tl-sm border border-[#263240] bg-[#131B24] text-white space-y-3 shadow-sm">
-                {/* Grounding Header */}
-                <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full font-bold ${
-                      msg.isGrounded
-                        ? "bg-[#2E7D32]/25 text-[#81C784] border border-[#4CAF50]/40"
-                        : "bg-[#E65100]/25 text-[#FFB74D] border border-[#FFA726]/40"
+            <div className="space-y-2">
+              {filteredSessions.map((session) => {
+                const isActive = session.id === activeSessionId;
+                const isEditing = editingSessionId === session.id;
+                const isLoadingItem = loadingSessionId === session.id;
+
+                return (
+                  <div
+                    key={session.id}
+                    data-testid={`chat-session-item-${session.id}`}
+                    onClick={() => {
+                      if (!isEditing) void loadSession(session.id);
+                    }}
+                    className={`group p-3.5 rounded-xl border transition cursor-pointer space-y-1.5 ${
+                      isActive
+                        ? "border-[#3B82F6]/70 bg-[#171D29]"
+                        : "border-[#252A36] bg-[#14171F] hover:border-[#384152]"
                     }`}
                   >
-                    {msg.isGrounded ? (
-                      <>
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        <span>Verified Manual Answer</span>
-                      </>
-                    ) : (
-                      <>
-                        <ShieldAlert className="w-3.5 h-3.5" />
-                        <span>Low Confidence / Fallback</span>
-                      </>
-                    )}
-                  </span>
-                  {msg.latencyMs !== undefined && (
-                    <span className="font-mono text-[10px] text-[#94A3B8]">
-                      {Math.round(msg.latencyMs)} ms
-                    </span>
-                  )}
-                </div>
-
-                {/* Structured Answer Body */}
-                <div className="space-y-2.5 text-xs leading-relaxed text-[#E2E8F0]">
-                  {msg.content
-                    .split(/\n{2,}/)
-                    .map((block) => block.trim())
-                    .filter(Boolean)
-                    .map((block, idx) => {
-                      const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
-                      const isCard =
-                        idx > 0 &&
-                        lines.length >= 1 &&
-                        (block.startsWith("📄") || block.startsWith("- ") || block.startsWith("• "));
-                      if (!isCard) {
-                        return (
-                          <p key={idx} dir="auto" className="text-[#E2E8F0] font-medium">
-                            {block}
-                          </p>
-                        );
-                      }
-                      return (
+                    <div className="flex items-start justify-between gap-2">
+                      {isEditing ? (
                         <div
-                          key={idx}
-                          className="p-3 rounded-xl border border-[#263240] bg-[#0B1117] space-y-1.5"
+                          className="flex-1 flex items-center gap-1.5"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          {lines.map((line, lIdx) => (
-                            <div
-                              key={lIdx}
-                              dir="auto"
-                              className={
-                                lIdx === 0 && line.startsWith("📄")
-                                  ? "text-[11px] font-bold text-[#64B5F6]"
-                                  : "text-[12px] text-[#E2E8F0] leading-relaxed"
+                          <input
+                            type="text"
+                            autoFocus
+                            value={editingTitle}
+                            onChange={(e) => setEditingTitle(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                void handleRenameSubmit(session.id);
+                              } else if (e.key === "Escape") {
+                                setEditingSessionId(null);
                               }
-                            >
-                              {line}
-                            </div>
-                          ))}
+                            }}
+                            aria-label="Edit chat title"
+                            className="flex-1 px-2 py-1 rounded-lg border border-[#3B82F6] bg-[#0E1015] text-xs text-white focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            aria-label="Save chat title"
+                            onClick={() => void handleRenameSubmit(session.id)}
+                            className="p-1 text-[#81C784] hover:text-white cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Cancel rename"
+                            onClick={() => setEditingSessionId(null)}
+                            className="p-1 text-[#8B949E] hover:text-white cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
                         </div>
-                      );
-                    })}
+                      ) : (
+                        <>
+                          <div
+                            dir="auto"
+                            className="text-xs font-semibold text-[#F3F4F6] line-clamp-1 flex-1"
+                          >
+                            {session.title}
+                          </div>
+                          <div
+                            className="flex items-center gap-1 shrink-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              aria-label={`Rename ${session.title}`}
+                              onClick={() => {
+                                setEditingSessionId(session.id);
+                                setEditingTitle(session.title);
+                              }}
+                              className="p-1 rounded-lg text-[#8B949E] hover:text-white hover:bg-[#1B1F2A] transition cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Delete ${session.title}`}
+                              onClick={(e) =>
+                                void handleDeleteSession(e, session.id)
+                              }
+                              className="p-1 rounded-lg text-[#8B949E] hover:text-[#F87171] hover:bg-[#1B1F2A] transition cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    {session.last_query && (
+                      <p
+                        dir="auto"
+                        className="text-[11px] text-[#8B949E] line-clamp-1"
+                      >
+                        {session.last_query}
+                      </p>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 text-[10px] text-[#6E7681]">
+                      <span>{formatSessionTimestamp(session.updated_at)}</span>
+                      <div className="flex items-center gap-1.5">
+                        {session.asset_id && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#1B2433] text-[#93C5FD] font-medium">
+                            Asset #{session.asset_id}
+                          </span>
+                        )}
+                        <span className="px-1.5 py-0.5 rounded bg-[#1B1F2A] text-[#9CA3AF] font-medium">
+                          {isLoadingItem
+                            ? "Loading..."
+                            : `${session.message_count} ${
+                                session.message_count === 1 ? "turn" : "turns"
+                              }`}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
+          {/* Compact Right-Aligned Context Chip (like IDE file/asset badge) */}
+          {contextLabel && (
+            <div className="flex justify-end">
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-[#282E3A] bg-[#14171F] text-[12px] text-[#D1D5DB]">
+                <Wrench className="w-3.5 h-3.5 text-[#93C5FD]" />
+                <span className="truncate max-w-[300px] font-medium">
+                  {contextLabel}
+                </span>
+                {onClearContext && (
+                  <button
+                    type="button"
+                    onClick={onClearContext}
+                    aria-label="Clear focused asset context"
+                    className="text-[#8B949E] hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Clean Empty Welcome State */}
+          {messages.length === 0 && (
+            <div className="pt-8 pb-4 px-2 space-y-3">
+              <div className="inline-flex items-center gap-2.5 text-sm font-semibold text-white">
+                <span className="w-8 h-8 rounded-full bg-[#1B1F2A] border border-[#2C3342] flex items-center justify-center text-[#93C5FD]">
+                  <Bot className="w-4 h-4" />
+                </span>
+                <span>Substation AI Maintenance Copilot</span>
+              </div>
+              <p className="text-[13.5px] leading-[1.65] text-[#9CA3AF] max-w-[92%]">
+                Ask any diagnostic, specification, or repair question freely
+                below across ingested ABB &amp; Siemens OEM manuals. Answers are
+                strictly verified against indexed pages with clickable PDF
+                citations and automatically saved to your personal History.
+              </p>
+            </div>
+          )}
+
+          {/* Spacious Editorial Conversation Stream */}
+          {messages.map((msg) =>
+            msg.role === "user" ? (
+              <div key={msg.id} className="flex justify-end">
+                <div
+                  dir="auto"
+                  className="max-w-[85%] px-4 py-2.5 rounded-2xl border border-[#282E3A] bg-[#1B1F2A] text-[#F3F4F6] text-[13.5px] leading-relaxed shadow-sm"
+                >
+                  {msg.content}
+                </div>
+              </div>
+            ) : (
+              <div key={msg.id} className="flex items-start gap-3.5">
+                {/* Left Minimal Copilot Avatar */}
+                <div className="w-7 h-7 rounded-full bg-[#1B1F2A] border border-[#2D3342] flex items-center justify-center text-[#D1D5DB] shrink-0 mt-0.5">
+                  <Bot className="w-4 h-4" />
                 </div>
 
-                {/* Clickable Citation Badges */}
-                {msg.citations && msg.citations.length > 0 && (
-                  <div className="pt-2.5 border-t border-[#263240] space-y-2">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">
-                      Manual Citations (Click to inspect PDF page)
-                    </div>
-                    <div className="flex flex-wrap gap-2">
+                {/* Unboxed Clean Editorial Answer Body */}
+                <div className="flex-1 min-w-0 space-y-3.5">
+                  <FormattedAnswerBody content={msg.content} />
+
+                  {/* Clickable Citation Pills */}
+                  {msg.citations && msg.citations.length > 0 && (
+                    <div className="pt-1 flex flex-wrap gap-2">
                       {msg.citations.map((cit, idx) => (
                         <CitationBadge
                           key={`${cit.document_name}-${cit.page_num}-${idx}`}
@@ -356,84 +933,213 @@ export function ChatWindow({
                         />
                       ))}
                     </div>
-                  </div>
-                )}
+                  )}
 
-                {/* Actions */}
-                {msg.queryForRetry && (
-                  <div className="flex items-center justify-between pt-1.5 text-[11px] text-[#94A3B8]">
-                    <span>{msg.timestamp}</span>
-                    <div className="flex items-center gap-3">
-                      {!/[\u0600-\u06FF]/.test(msg.content) && msg.isGrounded && (
+                  {/* Minimal Bottom Action Icon Strip (Copy · AR · Retry · Verified) */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[#8B949E]">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label="Copy answer"
+                        title="Copy answer"
+                        onClick={() =>
+                          void handleCopyMessage(msg.id, msg.content)
+                        }
+                        className="p-1.5 rounded-lg hover:bg-[#1B1F2A] hover:text-white transition cursor-pointer"
+                      >
+                        {copiedMsgId === msg.id ? (
+                          <Check className="w-3.5 h-3.5 text-[#81C784]" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+
+                      {msg.queryForRetry && (
                         <button
                           type="button"
                           disabled={loading}
-                          onClick={() =>
-                            handleSubmitQuery("اشرح لي الإجابة السابقة بالعربي", {
-                              language: "ar",
-                              previousQuery: msg.queryForRetry,
-                            })
-                          }
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#1E2631] border border-[#334155] text-[#64B5F6] hover:text-white transition disabled:opacity-40 cursor-pointer font-semibold"
+                          aria-label="Re-Analyze"
+                          title="Regenerate / Re-Analyze"
+                          onClick={() => handleSubmitQuery(msg.queryForRetry)}
+                          className="p-1.5 rounded-lg hover:bg-[#1B1F2A] hover:text-white transition disabled:opacity-40 cursor-pointer"
                         >
-                          <Languages className="w-3.5 h-3.5" />
-                          <span>شرح بالعربي</span>
+                          <RefreshCw className="w-3.5 h-3.5" />
                         </button>
                       )}
-                      <button
-                        type="button"
-                        disabled={loading}
-                        onClick={() => handleSubmitQuery(msg.queryForRetry)}
-                        className="inline-flex items-center gap-1 hover:text-[#64B5F6] transition disabled:opacity-40 cursor-pointer"
-                      >
-                        <RefreshCw className="w-3 h-3" />
-                        <span>Re-Analyze</span>
-                      </button>
+
+                      {msg.queryForRetry &&
+                        !/[\u0600-\u06FF]/.test(msg.content) &&
+                        msg.isGrounded && (
+                          <button
+                            type="button"
+                            disabled={loading}
+                            onClick={() =>
+                              handleSubmitQuery(
+                                "اشرح لي الإجابة السابقة بالعربي",
+                                {
+                                  language: "ar",
+                                  previousQuery: msg.queryForRetry,
+                                }
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[#1B1F2A] text-[11px] text-[#93C5FD] hover:text-white transition disabled:opacity-40 cursor-pointer font-medium"
+                          >
+                            <Languages className="w-3.5 h-3.5" />
+                            <span>شرح بالعربي</span>
+                          </button>
+                        )}
+
+                      {activeWorkOrderTitle && onInsertToWorkOrder && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const citRef =
+                              msg.citations && msg.citations.length > 0
+                                ? ` [Ref: ${msg.citations[0].document_name} p.${msg.citations[0].page_num}]`
+                                : "";
+                            const compact = msg.content.replace(/\s+/g, " ").trim().slice(0, 320);
+                            onInsertToWorkOrder(`AI Guidance: ${compact}${citRef}`);
+                          }}
+                          data-testid="insert-ai-to-wo-btn"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#1769C2]/20 hover:bg-[#1769C2]/40 text-[11px] text-[#93C5FD] hover:text-white transition cursor-pointer font-semibold"
+                        >
+                          <Wrench className="w-3 h-3" />
+                          <span>Add to WO Notes</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 text-[11px]">
+                      {(() => {
+                        const status: VerificationStatus =
+                          msg.verificationStatus ??
+                          (msg.isGrounded
+                            ? "Verified Manual Answer"
+                            : "Insufficient Evidence");
+
+                        if (status === "Verified Manual Answer") {
+                          return (
+                            <span
+                              data-testid="verification-status-badge"
+                              title={msg.statusReason || "Supported by verified OEM manual citations"}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium text-[#81C784] bg-[#2E7D32]/15"
+                            >
+                              <ShieldCheck className="w-3 h-3" />
+                              <span>Verified Manual Answer</span>
+                            </span>
+                          );
+                        }
+                        if (status === "Partially Supported") {
+                          return (
+                            <span
+                              data-testid="verification-status-badge"
+                              title={msg.statusReason || "Partially supported by manual passages; verify remaining points"}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium text-[#60A5FA] bg-[#1565C0]/20"
+                            >
+                              <ShieldAlert className="w-3 h-3" />
+                              <span>Partially Supported</span>
+                            </span>
+                          );
+                        }
+                        if (status === "General Knowledge Answer") {
+                          return (
+                            <span
+                              data-testid="verification-status-badge"
+                              title={msg.statusReason || "Answered using general engineering knowledge (not verified by OEM manuals)"}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium text-[#C4B5FD] bg-[#6D28D9]/20"
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              <span>General Knowledge (Unverified)</span>
+                            </span>
+                          );
+                        }
+                        if (status === "Retrieval Failed") {
+                          return (
+                            <span
+                              data-testid="verification-status-badge"
+                              title={msg.statusReason || "No sufficiently relevant source was retrieved"}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium text-[#FCA5A5] bg-[#B91C1C]/20"
+                            >
+                              <AlertTriangle className="w-3 h-3" />
+                              <span>Retrieval Failed</span>
+                            </span>
+                          );
+                        }
+                        return (
+                          <span
+                            data-testid="verification-status-badge"
+                            title={msg.statusReason || "Available manuals do not contain sufficient relevant evidence"}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium text-[#FFB74D] bg-[#E65100]/15"
+                          >
+                            <ShieldAlert className="w-3 h-3" />
+                            <span>Insufficient Evidence</span>
+                          </span>
+                        );
+                      })()}
+                      {msg.latencyMs !== undefined && (
+                        <span className="font-mono text-[10px] text-[#6E7681]">
+                          {Math.round(msg.latencyMs)} ms
+                        </span>
+                      )}
                     </div>
                   </div>
-                )}
+                  {msg.statusReason &&
+                    msg.verificationStatus &&
+                    msg.verificationStatus !== "Verified Manual Answer" && (
+                      <p
+                        data-testid="verification-status-reason"
+                        className="text-[11px] text-[#9CA3AF] pt-1"
+                      >
+                        {msg.statusReason}
+                      </p>
+                    )}
+                </div>
+              </div>
+            )
+          )}
+
+          {loading && (
+            <div
+              data-testid="assistant-loading"
+              className="flex items-start gap-3.5"
+            >
+              <div className="w-7 h-7 rounded-full bg-[#1B1F2A] border border-[#2D3342] flex items-center justify-center text-[#93C5FD] shrink-0">
+                <Bot className="w-4 h-4 animate-pulse" />
+              </div>
+              <div className="flex-1 pt-1 space-y-2.5">
+                <div className="flex items-center gap-2 text-xs text-[#9CA3AF]">
+                  <span>Searching OEM manuals &amp; verifying pages...</span>
+                </div>
+                <div className="w-48 h-1.5 rounded-full overflow-hidden bg-[#1B1F2A]">
+                  <div className="h-full w-2/3 bg-[#60A5FA] animate-pulse rounded-full" />
+                </div>
               </div>
             </div>
-          )
-        )}
+          )}
 
-        {loading && (
-          <div
-            data-testid="assistant-loading"
-            className="p-4 rounded-2xl border border-[#263240] bg-[#131B24] space-y-2.5"
-          >
-            <div className="flex items-center justify-between text-[11px] text-[#64B5F6] font-bold">
-              <span>Searching OEM equipment manuals...</span>
-              <span className="font-mono">≤ 4.0s</span>
+          {errorMsg && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-xl border border-[#EF5350]/40 bg-[#C62828]/15 text-[#FFCDD2] text-xs flex items-start gap-2.5"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#EF5350]" />
+              <span>{errorMsg}</span>
             </div>
-            <div className="w-full h-2 rounded-full overflow-hidden bg-[#0B1117]">
-              <div className="h-full w-2/3 bg-[#64B5F6] animate-pulse rounded-full" />
-            </div>
-          </div>
-        )}
+          )}
 
-        {errorMsg && (
-          <div
-            role="alert"
-            className="p-3.5 rounded-2xl border border-[#EF5350]/50 bg-[#C62828]/20 text-[#FFCDD2] text-xs flex items-start gap-2.5"
-          >
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#EF5350]" />
-            <span>{errorMsg}</span>
-          </div>
-        )}
+          <div ref={bottomRef} />
+        </div>
+      )}
 
-        <div ref={bottomRef} />
-      </div>
-
-      {/* Bottom Query Input Form (High-Contrast Input + Crisp Visible Send Icon) */}
+      {/* Sleek Floating Bottom Composer Card (Matching IDE Reference) */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          handleSubmitQuery();
+          void handleSubmitQuery();
         }}
-        className="p-4 border-t border-[#263240] bg-[#101720]"
+        className="px-4 pb-4 pt-2 bg-[#0E1015] shrink-0"
       >
-        <div className="flex items-end gap-2.5">
+        <div className="rounded-2xl border border-[#282E3A] bg-[#14171F] focus-within:border-[#4B5563] transition shadow-lg">
           <textarea
             rows={2}
             value={inputValue}
@@ -441,25 +1147,56 @@ export function ChatWindow({
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                handleSubmitQuery();
+                void handleSubmitQuery();
               }
             }}
-            placeholder="Ask an equipment fault or repair question..."
+            placeholder="Ask anything about your substations or OEM manuals..."
             aria-label="Ask equipment manual question"
-            className="flex-1 resize-none rounded-2xl border border-[#334155] bg-[#131B24] text-white placeholder:text-[#94A3B8] px-3.5 py-2.5 text-xs focus:outline-none focus:ring-1 focus:ring-[#64B5F6] focus:border-[#64B5F6]"
+            className="w-full resize-none bg-transparent text-[#F3F4F6] placeholder:text-[#6E7681] px-4 pt-3.5 pb-2 text-[13.5px] leading-relaxed focus:outline-none"
           />
-          <button
-            type="submit"
-            disabled={!canSend}
-            aria-label="Send query"
-            className={`p-3 rounded-2xl transition ${
-              canSend
-                ? "bg-[#64B5F6] hover:bg-[#90CAF9] text-[#0D1B2A] shadow-sm cursor-pointer"
-                : "bg-[#1E2631] text-[#CBD5E1] border border-[#334155] opacity-70 cursor-not-allowed"
-            }`}
-          >
-            <Send className="w-4 h-4" />
-          </button>
+
+          <div className="px-3 pb-2.5 pt-1 flex items-center justify-between gap-2">
+            {/* Left Compact Asset Context Selector Pill */}
+            <div className="flex items-center gap-1.5">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#252A36] bg-[#1B1F2A] text-[11px] text-[#9CA3AF]">
+                <Wrench className="w-3 h-3 text-[#93C5FD]" />
+                <span>Asset:</span>
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="Optional"
+                  aria-label="Asset Context ID"
+                  value={assetInput}
+                  onChange={(e) => {
+                    setAssetInput(e.target.value);
+                    const val = Number(e.target.value);
+                    onAssetIdChange?.(val > 0 ? val : undefined);
+                  }}
+                  className="w-16 bg-transparent text-white placeholder:text-[#6E7681] text-[11px] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                />
+              </div>
+            </div>
+
+            {/* Right Status & Send Button */}
+            <div className="flex items-center gap-2.5">
+              <span className="hidden sm:inline-flex items-center gap-1 text-[11px] text-[#6E7681]">
+                <Sparkles className="w-3 h-3 text-[#93C5FD]" />
+                <span>Grounded · RAG</span>
+              </span>
+              <button
+                type="submit"
+                disabled={!canSend}
+                aria-label="Send query"
+                className={`p-2 rounded-xl transition ${
+                  canSend
+                    ? "bg-[#2563EB] hover:bg-[#3B82F6] text-white shadow-sm cursor-pointer"
+                    : "bg-[#1B1F2A] text-[#6E7681] border border-[#252A36] cursor-not-allowed"
+                }`}
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
         </div>
       </form>
     </div>

@@ -7,12 +7,17 @@ import {
   fetchAssets,
   deleteAsset,
 } from "../../lib/api/assets";
+import { fetchSubstations, SubstationItem } from "../../lib/api/substations";
+import { fetchLatestTelemetry, TelemetryReading } from "../../lib/api/telemetry";
+import { fetchWorkOrders, WorkOrder } from "../../lib/api/work_orders";
 import { useDashboard } from "../layout/DashboardContext";
+import { AssetFormModal } from "./AssetFormModal";
 import {
   RefreshCw,
   AlertTriangle,
   Trash2,
   Eye,
+  Pencil,
   SlidersHorizontal,
   ChevronLeft,
   ChevronRight,
@@ -26,12 +31,35 @@ import {
   Gauge,
   Activity,
   X,
+  Wrench,
+  Calendar,
+  Hash,
 } from "lucide-react";
 
-export function AssetTable() {
-  const { searchQuery: globalSearch, setSearchQuery, openAssistantWithContext } = useDashboard();
+export function AssetTable({
+  refreshKey = 0,
+  onAssetsMutated,
+  userRole,
+}: {
+  refreshKey?: number;
+  onAssetsMutated?: () => void;
+  userRole?: string | null;
+}) {
+  const {
+    searchQuery: globalSearch,
+    setSearchQuery,
+    selectedSubstationId,
+    openAssistantWithContext,
+    requestCreateWorkOrder,
+  } = useDashboard();
+
+  const canModifyAssets =
+    !userRole || ["Admin", "SuperAdmin", "Engineer"].includes(userRole);
+  const canDeleteAssets =
+    !userRole || ["Admin", "SuperAdmin"].includes(userRole);
 
   const [assets, setAssets] = useState<Asset[]>([]);
+  const [substations, setSubstations] = useState<SubstationItem[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(25);
@@ -42,10 +70,59 @@ export function AssetTable() {
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [typeFilter, setTypeFilter] = useState<string>("ALL");
-  const [substationFilter, setSubstationFilter] = useState<string>("ALL");
+  const [substationFilter, setSubstationFilter] = useState<string>(
+    selectedSubstationId ? String(selectedSubstationId) : "ALL"
+  );
 
   const [selectedAsset, setSelectedAsset] = useState<Asset | null>(null);
+  const [assetWorkOrders, setAssetWorkOrders] = useState<WorkOrder[]>([]);
+  const [loadingAssetWOs, setLoadingAssetWOs] = useState(false);
+  const [assetTelemetry, setAssetTelemetry] = useState<TelemetryReading | null>(null);
+  const [editingAsset, setEditingAsset] = useState<Asset | null>(null);
   const [isDeleting, setIsDeleting] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!selectedAsset) {
+      setAssetWorkOrders([]);
+      setAssetTelemetry(null);
+      return;
+    }
+    let active = true;
+    setLoadingAssetWOs(true);
+    fetchWorkOrders({ equipment_id: selectedAsset.asset_id })
+      .then((list) => {
+        if (active) setAssetWorkOrders(list);
+      })
+      .catch(() => {
+        if (active) setAssetWorkOrders([]);
+      })
+      .finally(() => {
+        if (active) setLoadingAssetWOs(false);
+      });
+    fetchLatestTelemetry({ asset_code: selectedAsset.asset_id, limit: 1 })
+      .then((items) => {
+        if (active) setAssetTelemetry(items[0] ?? null);
+      })
+      .catch(() => {
+        if (active) setAssetTelemetry(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedAsset]);
+
+  useEffect(() => {
+    setSubstationFilter(
+      selectedSubstationId ? String(selectedSubstationId) : "ALL"
+    );
+    setPage(1);
+  }, [selectedSubstationId]);
+
+  useEffect(() => {
+    fetchSubstations()
+      .then((list) => setSubstations(list))
+      .catch(() => {});
+  }, []);
 
   const effectiveSearch = globalSearch;
 
@@ -83,7 +160,7 @@ export function AssetTable() {
 
   useEffect(() => {
     loadData();
-  }, [loadData]);
+  }, [loadData, refreshKey]);
 
   const handleDelete = async (id: number) => {
     if (!window.confirm("Are you sure you want to decommission and remove this electrical asset?")) {
@@ -95,6 +172,7 @@ export function AssetTable() {
       setAssets((prev) => prev.filter((a) => a.id !== id));
       setTotal((prev) => prev - 1);
       if (selectedAsset?.id === id) setSelectedAsset(null);
+      onAssetsMutated?.();
     } catch (err) {
       console.error("Failed to delete asset", err);
       setError(err instanceof Error ? err.message : "Failed to delete asset.");
@@ -301,11 +379,22 @@ export function AssetTable() {
                 setSubstationFilter(e.target.value);
                 setPage(1);
               }}
+              aria-label="Filter assets by substation"
               className="bg-transparent font-bold focus:outline-none cursor-pointer text-xs text-white"
             >
               <option value="ALL" className="bg-[#131B24]">All Substations</option>
-              <option value="1" className="bg-[#131B24]">Cairo North (220kV)</option>
-              <option value="2" className="bg-[#131B24]">Alexandria (132kV)</option>
+              {substations.length > 0 ? (
+                substations.map((s) => (
+                  <option key={s.id} value={String(s.id)} className="bg-[#131B24]">
+                    {s.name} ({s.voltage_level_kv}kV)
+                  </option>
+                ))
+              ) : (
+                <>
+                  <option value="1" className="bg-[#131B24]">Cairo North (220kV)</option>
+                  <option value="2" className="bg-[#131B24]">Alexandria (132kV)</option>
+                </>
+              )}
             </select>
           </div>
         </div>
@@ -391,14 +480,27 @@ export function AssetTable() {
                     >
                       <Eye className="w-4 h-4" />
                     </button>
-                    <button
-                      onClick={() => handleDelete(asset.id)}
-                      disabled={isDeleting === asset.id}
-                      className="p-1.5 rounded-lg text-[#94A3B8] hover:text-[#EF5350] hover:bg-[#C62828]/20 transition cursor-pointer"
-                      title="Decommission Equipment"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    {canModifyAssets && (
+                      <button
+                        onClick={() => setEditingAsset(asset)}
+                        aria-label={`Edit ${asset.asset_id}`}
+                        className="p-1.5 rounded-lg text-[#94A3B8] hover:text-[#81C784] hover:bg-[#1E2631] transition cursor-pointer"
+                        title="Edit Equipment"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                    )}
+                    {canDeleteAssets && (
+                      <button
+                        onClick={() => handleDelete(asset.id)}
+                        disabled={isDeleting === asset.id}
+                        aria-label={`Delete ${asset.asset_id}`}
+                        className="p-1.5 rounded-lg text-[#94A3B8] hover:text-[#EF5350] hover:bg-[#C62828]/20 transition cursor-pointer"
+                        title="Decommission Equipment"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -450,13 +552,25 @@ export function AssetTable() {
                       >
                         <Eye className="w-4 h-4" />
                       </button>
-                      <button
-                        onClick={() => handleDelete(asset.id)}
-                        disabled={isDeleting === asset.id}
-                        className="p-1.5 text-[#94A3B8] hover:text-[#EF5350] cursor-pointer ml-1"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {canModifyAssets && (
+                        <button
+                          onClick={() => setEditingAsset(asset)}
+                          aria-label={`Edit ${asset.asset_id}`}
+                          className="p-1.5 text-[#94A3B8] hover:text-[#81C784] cursor-pointer ml-1"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                      )}
+                      {canDeleteAssets && (
+                        <button
+                          onClick={() => handleDelete(asset.id)}
+                          disabled={isDeleting === asset.id}
+                          aria-label={`Delete ${asset.asset_id}`}
+                          className="p-1.5 text-[#94A3B8] hover:text-[#EF5350] cursor-pointer ml-1"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -546,9 +660,61 @@ export function AssetTable() {
                 </p>
               </div>
 
-              {/* Key-Value Equipment Details Card (Exact Screenshot 5 Rows) */}
-              <div className="p-4 rounded-2xl border border-[#263240] bg-[#131B24] space-y-3 text-xs">
-                <div className="font-bold text-white text-sm mb-1">Equipment Details</div>
+              {/* Complete Equipment Technical Specifications */}
+              <div className="p-4 rounded-2xl border border-[#263240] bg-[#131B24] space-y-2.5 text-xs">
+                <div className="font-bold text-white text-sm mb-1">Technical Specifications</div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[#94A3B8]">Substation / Zone</span>
+                  <span className="font-semibold text-white text-right">
+                    {selectedAsset.substation
+                      ? `${selectedAsset.substation.name} (${selectedAsset.substation.code})`
+                      : `Substation #${selectedAsset.substation_id}`}
+                  </span>
+                </div>
+
+                {selectedAsset.feeder && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[#94A3B8]">Feeder</span>
+                    <span className="font-mono font-bold text-[#90CAF9]">
+                      {selectedAsset.feeder.name} ({selectedAsset.feeder.code})
+                    </span>
+                  </div>
+                )}
+
+                {selectedAsset.model_number && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="flex items-center gap-2 text-[#94A3B8]">
+                      <Hash className="w-3.5 h-3.5 text-[#64B5F6]" />
+                      Model Number
+                    </span>
+                    <span className="font-mono font-bold text-white">
+                      {selectedAsset.model_number}
+                    </span>
+                  </div>
+                )}
+
+                {selectedAsset.serial_number && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-[#94A3B8]">Serial Number</span>
+                    <span className="font-mono text-[#CBD5E1]">
+                      {selectedAsset.serial_number}
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-3">
+                  <span className="flex items-center gap-2 text-[#94A3B8]">
+                    <Zap className="w-3.5 h-3.5 text-[#64B5F6]" />
+                    Voltage Rating
+                  </span>
+                  <span className="font-mono font-bold text-white">
+                    {selectedAsset.voltage_rating_kv !== undefined &&
+                    selectedAsset.voltage_rating_kv !== null
+                      ? `${selectedAsset.voltage_rating_kv} kV`
+                      : "—"}
+                  </span>
+                </div>
 
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-2 text-[#94A3B8]">
@@ -556,21 +722,33 @@ export function AssetTable() {
                     Rated Capacity
                   </span>
                   <span className="font-mono font-bold text-white">
-                    {selectedAsset.capacity_kva ? `${selectedAsset.capacity_kva.toLocaleString()} kVA` : "Standard"}
+                    {selectedAsset.capacity_kva ? `${selectedAsset.capacity_kva.toLocaleString()} kVA` : "—"}
                   </span>
                 </div>
 
                 <div className="flex items-center justify-between">
                   <span className="flex items-center gap-2 text-[#94A3B8]">
                     <Activity className="w-4 h-4 text-[#64B5F6]" />
-                    Health Index
+                    Health Score
                   </span>
                   <span className="font-mono font-bold text-white">
                     {selectedAsset.health_score.toFixed(0)}%
                   </span>
                 </div>
 
-                {selectedAsset.location && (
+                {selectedAsset.installation_date && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="flex items-center gap-2 text-[#94A3B8]">
+                      <Calendar className="w-3.5 h-3.5 text-[#64B5F6]" />
+                      Commissioned
+                    </span>
+                    <span className="font-mono text-[#CBD5E1]">
+                      {new Date(selectedAsset.installation_date).toLocaleDateString()}
+                    </span>
+                  </div>
+                )}
+
+                  {selectedAsset.location && (
                   <div className="flex items-center justify-between gap-3">
                     <span className="flex items-center gap-2 text-[#94A3B8]">
                       <MapPin className="w-4 h-4 text-[#64B5F6]" />
@@ -583,24 +761,124 @@ export function AssetTable() {
                 )}
               </div>
 
-              {/* Screenshot 5 Sky-Blue Full-Width Primary CTA + Outlined Secondary CTA */}
+              {/* Live Hardware Telemetry Snapshot (if available) */}
+              {assetTelemetry && (
+                <div className="p-4 rounded-2xl border border-[#263240] bg-[#131B24] space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-white flex items-center gap-1.5">
+                      <Activity className="w-3.5 h-3.5 text-[#81C784]" />
+                      <span>Latest Sensor Telemetry ({assetTelemetry.source})</span>
+                    </span>
+                    <span className="text-[10px] font-mono text-[#94A3B8]">
+                      {new Date(assetTelemetry.recorded_at).toLocaleTimeString()}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px]">
+                    <div className="p-2 rounded-xl bg-[#0B1117]">
+                      <span className="text-[#94A3B8] block text-[10px]">Voltage</span>
+                      <strong className="text-white">
+                        {assetTelemetry.voltage_rms != null
+                          ? `${assetTelemetry.voltage_rms.toFixed(1)} V`
+                          : "—"}
+                      </strong>
+                    </div>
+                    <div className="p-2 rounded-xl bg-[#0B1117]">
+                      <span className="text-[#94A3B8] block text-[10px]">Current</span>
+                      <strong className="text-white">
+                        {assetTelemetry.current_a != null
+                          ? `${assetTelemetry.current_a.toFixed(2)} A`
+                          : "—"}
+                      </strong>
+                    </div>
+                    <div className="p-2 rounded-xl bg-[#0B1117]">
+                      <span className="text-[#94A3B8] block text-[10px]">Oil Temp</span>
+                      <strong className="text-[#FFB74D]">
+                        {assetTelemetry.temperature_c != null
+                          ? `${assetTelemetry.temperature_c.toFixed(1)} °C`
+                          : "—"}
+                      </strong>
+                    </div>
+                    <div className="p-2 rounded-xl bg-[#0B1117]">
+                      <span className="text-[#94A3B8] block text-[10px]">Freq</span>
+                      <strong className="text-[#90CAF9]">
+                        {assetTelemetry.frequency_hz != null
+                          ? `${assetTelemetry.frequency_hz.toFixed(2)} Hz`
+                          : "—"}
+                      </strong>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Linked Work Order History */}
+              <div className="p-4 rounded-2xl border border-[#263240] bg-[#131B24] space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-white flex items-center gap-1.5">
+                    <Wrench className="w-3.5 h-3.5 text-[#64B5F6]" />
+                    <span>Work Order History</span>
+                  </span>
+                  <span className="text-[11px] font-mono text-[#94A3B8]">
+                    {loadingAssetWOs ? "Loading..." : `${assetWorkOrders.length} linked`}
+                  </span>
+                </div>
+                {assetWorkOrders.length === 0 && !loadingAssetWOs ? (
+                  <p className="text-[11px] text-[#94A3B8]">
+                    No work orders logged for {selectedAsset.asset_id}.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5 max-h-28 overflow-y-auto pr-1">
+                    {assetWorkOrders.slice(0, 5).map((wo) => (
+                      <div
+                        key={wo.id}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-[#0B1117] border border-[#263240]"
+                      >
+                        <span className="truncate text-[#E2E8F0] font-medium">
+                          #{wo.id} · {wo.title}
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] px-2 py-0.5 rounded-full bg-[#1E2631] text-[#90CAF9]">
+                          {wo.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Action CTAs */}
               <div className="space-y-2.5">
+                {canModifyAssets && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const code = selectedAsset.asset_id;
+                      setSelectedAsset(null);
+                      requestCreateWorkOrder(code);
+                    }}
+                    className="w-full py-2.5 rounded-2xl border border-[#64B5F6]/50 bg-[#131B24] hover:bg-[#1E2631] text-[#90CAF9] font-bold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
+                  >
+                    <Wrench className="w-4 h-4" />
+                    <span>Create Work Order for This Asset</span>
+                  </button>
+                )}
                 <button
                   onClick={() => {
                     const target = selectedAsset;
+                    const smartQuery =
+                      target.status === "Fault"
+                        ? target.asset_type === "Switch"
+                          ? "SF6 gas pressure low alarm trip lockout limit switchgear"
+                          : `${target.manufacturer} ${target.asset_type} fault alarm diagnostics protection`
+                        : target.status === "Maintenance"
+                          ? target.asset_type === "Transformer"
+                            ? "Transformer oil BDV dielectric breakdown limit"
+                            : `${target.manufacturer} ${target.asset_type} preventive maintenance inspection`
+                          : `${target.manufacturer} ${target.asset_type} maintenance inspection`;
                     setSelectedAsset(null);
                     openAssistantWithContext({
+                      assetId: target.id,
                       label: `${target.asset_id} · ${target.manufacturer} (${target.status})`,
-                      contextQuery:
-                        target.status === "Fault"
-                          ? "SF6 gas pressure low alarm trip lockout limit switchgear"
-                          : target.status === "Maintenance"
-                          ? "Transformer oil BDV dielectric breakdown limit"
-                          : `${target.manufacturer} ${target.asset_type} maintenance inspection`,
-                      autoAskQuery:
-                        target.status === "Fault"
-                          ? "SF6 gas pressure low alarm trip lockout limit switchgear"
-                          : `${target.manufacturer} ${target.asset_type} maintenance check`,
+                      contextQuery: smartQuery,
+                      autoAskQuery: smartQuery,
                     });
                   }}
                   className="w-full py-3 rounded-2xl bg-[#64B5F6] hover:bg-[#90CAF9] text-[#0D1B2A] font-extrabold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
@@ -619,6 +897,23 @@ export function AssetTable() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Edit Asset Modal */}
+      {editingAsset && (
+        <AssetFormModal
+          mode="edit"
+          initialAsset={editingAsset}
+          substations={substations}
+          onClose={() => setEditingAsset(null)}
+          onSaved={(updated) => {
+            setAssets((prev) =>
+              prev.map((a) => (a.id === updated.id ? updated : a))
+            );
+            setEditingAsset(null);
+            onAssetsMutated?.();
+          }}
+        />
       )}
     </div>
   );
