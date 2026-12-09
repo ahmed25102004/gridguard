@@ -11,14 +11,26 @@ import {
 } from "lucide-react";
 import {
   acknowledgeTelemetryAlert,
+  fetchLiveAlerts,
   fetchTelemetryAlerts,
+  LiveAlertPayload,
   TelemetryAlert,
 } from "../../lib/api/telemetry";
-import { useDashboard } from "../layout/DashboardContext";
+import { getLiveAlertKey, useDashboard } from "../layout/DashboardContext";
+import { LiveAlertCard } from "./LiveAlertToastBanner";
 
 export function AlertsPanel({ userRole }: { userRole?: string | null }) {
-  const { selectedSubstationId, requestCreateWorkOrder } = useDashboard();
+  const {
+    selectedSubstationId,
+    requestCreateWorkOrder,
+    wsConnected,
+    liveAlerts,
+    acknowledgeLiveAlertItem,
+    openAssistantWithContext,
+    refreshLiveAlerts,
+  } = useDashboard();
   const [alerts, setAlerts] = useState<TelemetryAlert[]>([]);
+  const [allLiveAlerts, setAllLiveAlerts] = useState<LiveAlertPayload[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [includeAck, setIncludeAck] = useState(false);
@@ -30,11 +42,20 @@ export function AlertsPanel({ userRole }: { userRole?: string | null }) {
     setLoading(true);
     setError(null);
     try {
-      const items = await fetchTelemetryAlerts({
-        substation_id: selectedSubstationId,
-        include_acknowledged: includeAck,
-      });
+      const [items, liveItems] = await Promise.all([
+        fetchTelemetryAlerts({
+          substation_id: selectedSubstationId,
+          include_acknowledged: includeAck,
+        }),
+        fetchLiveAlerts({
+          substation_id: selectedSubstationId,
+          include_acknowledged: includeAck,
+          limit: 50,
+        }).catch(() => [] as LiveAlertPayload[]),
+      ]);
       setAlerts(items);
+      setAllLiveAlerts(liveItems);
+      await refreshLiveAlerts();
     } catch (err: unknown) {
       setError(
         err instanceof Error ? err.message : "Failed to load SCADA alerts."
@@ -42,7 +63,7 @@ export function AlertsPanel({ userRole }: { userRole?: string | null }) {
     } finally {
       setLoading(false);
     }
-  }, [selectedSubstationId, includeAck]);
+  }, [selectedSubstationId, includeAck, refreshLiveAlerts]);
 
   useEffect(() => {
     void loadAlerts();
@@ -59,6 +80,49 @@ export function AlertsPanel({ userRole }: { userRole?: string | null }) {
     }
   };
 
+  const handleAckLive = async (alt: LiveAlertPayload) => {
+    try {
+      await acknowledgeLiveAlertItem(alt);
+      setAllLiveAlerts((prev) =>
+        prev.map((item) =>
+          getLiveAlertKey(item) === getLiveAlertKey(alt)
+            ? { ...item, acknowledged: true, status: "ACKNOWLEDGED" }
+            : item
+        )
+      );
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error ? err.message : "Failed to acknowledge live alert."
+      );
+    }
+  };
+
+  const mergedLiveAlerts = React.useMemo(() => {
+    const byKey = new Map<string, LiveAlertPayload>();
+    for (const item of allLiveAlerts) {
+      byKey.set(getLiveAlertKey(item), item);
+    }
+    for (const wsItem of liveAlerts) {
+      byKey.set(getLiveAlertKey(wsItem), wsItem);
+    }
+    return Array.from(byKey.values()).filter((item) => {
+      if (!includeAck && (item.acknowledged || item.status === "ACKNOWLEDGED")) {
+        return false;
+      }
+      if (
+        selectedSubstationId !== undefined &&
+        item.substation_id !== undefined &&
+        item.substation_id !== null &&
+        item.substation_id !== selectedSubstationId
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [allLiveAlerts, liveAlerts, includeAck, selectedSubstationId]);
+
+  const totalVisibleCount = mergedLiveAlerts.length + alerts.length;
+
   return (
     <div className="space-y-5" data-testid="alerts-panel">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -73,6 +137,21 @@ export function AlertsPanel({ userRole }: { userRole?: string | null }) {
         </div>
 
         <div className="flex items-center gap-2">
+          <span
+            data-testid="alerts-ws-status-pill"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+              wsConnected
+                ? "bg-[#DCFCE7] text-[#15803D] border-[#86EFAC]"
+                : "bg-[#FEF3C7] text-[#B45309] border-[#FCD34D]"
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                wsConnected ? "bg-[#15803D] animate-pulse" : "bg-[#B45309]"
+              }`}
+            />
+            {wsConnected ? "WS Live Connected" : "WS Reconnecting"}
+          </span>
           <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[#526174] cursor-pointer">
             <input
               type="checkbox"
@@ -98,11 +177,11 @@ export function AlertsPanel({ userRole }: { userRole?: string | null }) {
         </div>
       )}
 
-      {loading && alerts.length === 0 ? (
+      {loading && totalVisibleCount === 0 ? (
         <div className="p-10 rounded-2xl border border-[#DCE3EC] bg-white text-center text-xs text-[#526174]">
           Loading telemetry alerts...
         </div>
-      ) : alerts.length === 0 ? (
+      ) : totalVisibleCount === 0 ? (
         <div className="p-10 rounded-2xl border border-[#DCE3EC] bg-white text-center space-y-2">
           <CheckCircle2 className="w-8 h-8 text-[#15803D] mx-auto" />
           <p className="text-xs font-bold text-[#14243A]">
@@ -114,6 +193,24 @@ export function AlertsPanel({ userRole }: { userRole?: string | null }) {
         </div>
       ) : (
         <div className="space-y-3">
+          {mergedLiveAlerts.map((alt) => (
+            <LiveAlertCard
+              key={getLiveAlertKey(alt)}
+              alert={alt}
+              canOperate={canOperate}
+              variant="panel"
+              onAcknowledge={(item) => void handleAckLive(item)}
+              onCreateWorkOrder={(assetId) => requestCreateWorkOrder(assetId)}
+              onAskAssistant={(item) => {
+                const unitLabel = item.unit ? ` ${item.unit}` : "";
+                openAssistantWithContext({
+                  label: `${item.asset_id} (${item.rule_code})`,
+                  contextQuery: `${item.asset_id} ${item.metric_name} ${item.title}`,
+                  autoAskQuery: `Equipment ${item.asset_id} triggered ${item.severity} alert "${item.title}" (${item.metric_name} = ${item.metric_value}${unitLabel}, threshold ${item.threshold}${unitLabel}). What troubleshooting steps do OEM manuals specify?`,
+                });
+              }}
+            />
+          ))}
           {alerts.map((alt) => (
             <div
               key={alt.id}

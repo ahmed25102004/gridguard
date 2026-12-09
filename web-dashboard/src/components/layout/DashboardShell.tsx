@@ -3,8 +3,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useDashboard, NavTab } from "./DashboardContext";
+import { useDashboard, NavTab, getLiveAlertKey } from "./DashboardContext";
 import { AssistantDrawer } from "../assistant/AssistantDrawer";
+import { LiveAlertCard, LiveAlertToastStack } from "../telemetry/LiveAlertToastBanner";
+import { LiveAlertPayload } from "../../lib/api/telemetry";
 import { AuthUser, getCurrentUser, logout } from "../../lib/api/auth";
 import { getAccessToken } from "../../lib/api/client";
 import { fetchSubstations, SubstationItem } from "../../lib/api/substations";
@@ -32,6 +34,7 @@ import {
   Wrench,
   MessageSquareText,
   Activity,
+  Bell,
 } from "lucide-react";
 
 const TAB_LABELS: Record<NavTab, string> = {
@@ -67,14 +70,23 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
     setSearchQuery,
     toggleAssistant,
     assistantOpen,
+    wsConnected,
+    activeLiveAlerts,
+    toastAlerts,
+    acknowledgeLiveAlertItem,
+    dismissToastAlert,
+    openAssistantWithContext,
+    requestCreateWorkOrder,
   } = useDashboard();
 
   const [substationMenuOpen, setSubstationMenuOpen] = useState(false);
   const [substations, setSubstations] = useState<SubstationItem[]>([]);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [alertsMenuOpen, setAlertsMenuOpen] = useState(false);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [authChecked, setAuthChecked] = useState(isPublicPage);
   const profileContainerRef = useRef<HTMLDivElement | null>(null);
+  const alertsContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (isPublicPage) {
@@ -122,17 +134,28 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   }, [isPublicPage, pathname, router]);
 
   useEffect(() => {
-    if (!profileMenuOpen) return;
+    if (!profileMenuOpen && !alertsMenuOpen) return;
     const handleOutside = (e: MouseEvent) => {
       if (
+        profileMenuOpen &&
         profileContainerRef.current &&
         !profileContainerRef.current.contains(e.target as Node)
       ) {
         setProfileMenuOpen(false);
       }
+      if (
+        alertsMenuOpen &&
+        alertsContainerRef.current &&
+        !alertsContainerRef.current.contains(e.target as Node)
+      ) {
+        setAlertsMenuOpen(false);
+      }
     };
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setProfileMenuOpen(false);
+      if (e.key === "Escape") {
+        setProfileMenuOpen(false);
+        setAlertsMenuOpen(false);
+      }
     };
     window.addEventListener("mousedown", handleOutside);
     window.addEventListener("keydown", handleEsc);
@@ -140,7 +163,26 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
       window.removeEventListener("mousedown", handleOutside);
       window.removeEventListener("keydown", handleEsc);
     };
-  }, [profileMenuOpen]);
+  }, [profileMenuOpen, alertsMenuOpen]);
+
+  const canOperateAlerts =
+    !currentUser?.role ||
+    ["Admin", "SuperAdmin", "Engineer"].includes(currentUser.role);
+
+  const handleAskAssistantForAlert = (alert: LiveAlertPayload) => {
+    setAlertsMenuOpen(false);
+    const unitLabel = alert.unit ? ` ${alert.unit}` : "";
+    openAssistantWithContext({
+      label: `${alert.asset_id} (${alert.rule_code})`,
+      contextQuery: `${alert.asset_id} ${alert.metric_name} ${alert.title}`,
+      autoAskQuery: `Equipment ${alert.asset_id} triggered ${alert.severity} alert "${alert.title}" (${alert.metric_name} reached ${alert.metric_value}${unitLabel}, threshold ${alert.threshold}${unitLabel}). What inspection or mitigation steps do the OEM manuals specify?`,
+    });
+  };
+
+  const handleWorkOrderForAlert = (assetId: string) => {
+    setAlertsMenuOpen(false);
+    requestCreateWorkOrder(assetId);
+  };
 
   if (isPublicPage) {
     return <>{children}</>;
@@ -566,9 +608,118 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                 className="hidden md:flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#0E1015] hover:bg-[#1B1F2A] border border-[#2C3342] text-white text-xs font-bold shadow-sm transition cursor-pointer whitespace-nowrap"
               >
                 <Sparkles className="w-3.5 h-3.5 text-[#93C5FD]" />
-                <span>{assistantOpen ? "Hide AI Copilot" : "AI Copilot"}</span>
+                <span>{assistantOpen ? "Hide AI Assistant" : "AI Assistant"}</span>
               </button>
             )}
+
+            {/* Header Live WebSocket Alerts Bell */}
+            <div className="relative" ref={alertsContainerRef}>
+              <button
+                type="button"
+                onClick={() => setAlertsMenuOpen((prev) => !prev)}
+                aria-label="Open live threshold alerts"
+                aria-expanded={alertsMenuOpen}
+                data-testid="alerts-bell-btn"
+                title={
+                  wsConnected
+                    ? "Live WebSocket alerts connected"
+                    : "WebSocket alerts reconnecting"
+                }
+                className="relative p-2 rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 text-white transition cursor-pointer"
+              >
+                <Bell className="w-4 h-4" />
+                <span
+                  data-testid="ws-status-dot"
+                  className={`absolute bottom-1 left-1 w-2 h-2 rounded-full ring-1 ring-[#123D78] ${
+                    wsConnected ? "bg-[#22C55E]" : "bg-[#F59E0B]"
+                  }`}
+                />
+                {activeLiveAlerts.length > 0 && (
+                  <span
+                    data-testid="alerts-bell-count"
+                    className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#DC2626] text-white text-[10px] font-extrabold flex items-center justify-center shadow ring-2 ring-[#123D78]"
+                  >
+                    {activeLiveAlerts.length > 99 ? "99+" : activeLiveAlerts.length}
+                  </span>
+                )}
+              </button>
+
+              {alertsMenuOpen && (
+                <div
+                  data-testid="alerts-bell-dropdown"
+                  className="absolute right-0 mt-2.5 w-96 max-w-[92vw] rounded-2xl border border-[#DCE3EC] bg-white text-[#14243A] shadow-2xl z-50 overflow-hidden text-xs"
+                >
+                  <div className="px-4 py-3 bg-[#F8FAFC] border-b border-[#E5EBF3] flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className="font-extrabold text-[#14243A]">
+                        Live Threshold Alerts
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          wsConnected
+                            ? "bg-[#DCFCE7] text-[#15803D]"
+                            : "bg-[#FEF3C7] text-[#B45309]"
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            wsConnected ? "bg-[#15803D] animate-pulse" : "bg-[#B45309]"
+                          }`}
+                        />
+                        {wsConnected ? "WS Live" : "Connecting"}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono text-[#526174]">
+                      {activeLiveAlerts.length} active
+                    </span>
+                  </div>
+
+                  <div className="max-h-96 overflow-y-auto p-3 space-y-2.5">
+                    {activeLiveAlerts.length === 0 ? (
+                      <div className="py-8 text-center text-[#526174] space-y-1">
+                        <CheckCircle2 className="w-6 h-6 text-[#15803D] mx-auto" />
+                        <p className="font-bold text-[#14243A]">All limits nominal</p>
+                        <p className="text-[11px]">
+                          No unacknowledged critical threshold breaches.
+                        </p>
+                      </div>
+                    ) : (
+                      activeLiveAlerts.slice(0, 6).map((alert) => (
+                        <LiveAlertCard
+                          key={getLiveAlertKey(alert)}
+                          alert={alert}
+                          canOperate={canOperateAlerts}
+                          variant="compact"
+                          onAcknowledge={(item) => void acknowledgeLiveAlertItem(item)}
+                          onCreateWorkOrder={handleWorkOrderForAlert}
+                          onAskAssistant={handleAskAssistantForAlert}
+                        />
+                      ))
+                    )}
+                  </div>
+
+                  <div className="p-2.5 bg-[#F8FAFC] border-t border-[#E5EBF3] flex items-center justify-between">
+                    <Link
+                      href="/alerts"
+                      onClick={() => setAlertsMenuOpen(false)}
+                      className="text-[11px] font-bold text-[#1769C2] hover:underline"
+                    >
+                      Open Full Alerts Console →
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAlertsMenuOpen(false);
+                        setActiveTab("scada");
+                      }}
+                      className="text-[11px] font-bold text-[#526174] hover:text-[#14243A] cursor-pointer"
+                    >
+                      View SCADA Telemetry
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
 
             <div className="relative" ref={profileContainerRef}>
               <button
@@ -622,7 +773,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                         <div className="flex items-start gap-2 text-[11px] text-[#526174] leading-relaxed">
                           <Lock className="w-3.5 h-3.5 text-[#1769C2] shrink-0 mt-0.5" />
                           <span>
-                            Your <strong>AI Copilot chats &amp; History</strong> are private to this profile. Substation work orders &amp; assets follow role permissions.
+                            Your <strong>AI Assistant chats &amp; History</strong> are private to this profile. Substation work orders &amp; assets follow role permissions.
                           </span>
                         </div>
                       </div>
@@ -638,7 +789,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                             className="w-full px-3 py-2 rounded-xl text-left font-bold text-[#14243A] hover:bg-[#F3F6FA] flex items-center gap-2 transition cursor-pointer"
                           >
                             <Sparkles className="w-3.5 h-3.5 text-[#1769C2]" />
-                            <span>My Private AI Copilot Chats</span>
+                            <span>My Private AI Assistant Chats</span>
                           </button>
                         )}
                         <button
@@ -682,6 +833,15 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
           {children}
         </main>
       </div>
+
+      <LiveAlertToastStack
+        alerts={toastAlerts}
+        canOperate={canOperateAlerts}
+        onAcknowledge={(item) => void acknowledgeLiveAlertItem(item)}
+        onCreateWorkOrder={handleWorkOrderForAlert}
+        onAskAssistant={handleAskAssistantForAlert}
+        onDismiss={dismissToastAlert}
+      />
 
       {canUseAssistant && <AssistantDrawer />}
     </div>

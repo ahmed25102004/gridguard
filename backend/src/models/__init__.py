@@ -1,4 +1,5 @@
 from ..database import Base
+from .alert import Alert, AlertPayload, AlertRecord, AlertRuleLimit, AlertSeverity, AlertStatus
 from .asset import Asset, AssetStatus, AssetType
 from .audit_log import AuditLog
 from .chat_session import ChatSession
@@ -32,4 +33,10 @@ __all__ = [
     "QALog",
     "TelemetryReading",
     "TelemetryAlert",
+    "Alert",
+    "AlertRecord",
+    "AlertPayload",
+    "AlertRuleLimit",
+    "AlertSeverity",
+    "AlertStatus",
 ]

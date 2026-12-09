@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from backend.src.middleware.security_headers import SecurityHeadersMiddleware
@@ -10,8 +11,10 @@ from .routes.audit_logs import router as audit_logs_router
 from .routes.auth import router as auth_router
 from .routes.substations import router as substations_router
 from .routes.telemetry import router as telemetry_router
+from .routes.websockets import router as websockets_router, ws_alert_manager
 from .routes.work_orders import router as work_orders_router
 from .services.mqtt_ingest_worker import mqtt_worker
+from .workers.telemetry_ingest import telemetry_ingest_worker
 
 
 @asynccontextmanager
@@ -65,6 +68,13 @@ async def lifespan(app: FastAPI):
                             "ALTER TABLE users ADD COLUMN substation_id INTEGER REFERENCES substations(id) ON DELETE SET NULL"
                         )
                     )
+        if inspector.has_table("telemetry_readings"):
+            tr_cols = {col["name"] for col in inspector.get_columns("telemetry_readings")}
+            if "sf6_pressure_bar" not in tr_cols:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("ALTER TABLE telemetry_readings ADD COLUMN sf6_pressure_bar FLOAT")
+                    )
 
         # Automatically seed baseline roles if not present
         from .models.role import Role
@@ -86,7 +96,13 @@ async def lifespan(app: FastAPI):
         # Fallback for offline testing or environments where engine is overridden
         pass
     mqtt_worker.start()
+    telemetry_ingest_worker.start(
+        connect_mqtt=os.getenv("MQTT_ENABLED", "false").lower() in {"1", "true", "yes"}
+    )
+    ws_alert_manager.start_redis_listener()
     yield
+    await ws_alert_manager.stop_redis_listener()
+    telemetry_ingest_worker.stop()
     mqtt_worker.stop()
 
 
@@ -129,6 +145,7 @@ app.include_router(work_orders_router)
 app.include_router(audit_logs_router)
 app.include_router(ai_assistant_router)
 app.include_router(telemetry_router)
+app.include_router(websockets_router)
 
 
 @app.get("/", tags=["System"])

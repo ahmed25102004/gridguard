@@ -57,6 +57,7 @@ class TelemetryReading(Base):
     load_percent: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     frequency_hz: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     power_factor: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    sf6_pressure_bar: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
 
     # Health & diagnostics
     health_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)

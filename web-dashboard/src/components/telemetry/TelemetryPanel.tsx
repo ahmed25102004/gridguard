@@ -33,7 +33,7 @@ import {
   TelemetryStatus,
   uploadTelemetryJsonFile,
 } from "../../lib/api/telemetry";
-import { useDashboard } from "../layout/DashboardContext";
+import { getLiveAlertKey, useDashboard } from "../layout/DashboardContext";
 
 const SAMPLE_HARDWARE_JSON = `{
   "asset_id": "AST-TRF-001",
@@ -63,7 +63,13 @@ function buildSparklinePath(values: number[]): string {
 }
 
 export function TelemetryPanel({ userRole }: { userRole?: string | null }) {
-  const { selectedSubstationId, requestCreateWorkOrder } = useDashboard();
+  const {
+    selectedSubstationId,
+    requestCreateWorkOrder,
+    wsConnected,
+    activeLiveAlerts,
+    acknowledgeLiveAlertItem,
+  } = useDashboard();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [statusInfo, setStatusInfo] = useState<TelemetryStatus | null>(null);
@@ -311,13 +317,19 @@ export function TelemetryPanel({ userRole }: { userRole?: string | null }) {
           <div className="flex flex-wrap items-center gap-2">
             <span
               className={`inline-flex items-center gap-1.5 text-[11px] font-mono font-bold px-3 py-1.5 rounded-full border ${
-                sseConnected
+                wsConnected || sseConnected
                   ? "bg-[#DCFCE7] text-[#15803D] border-[#86EFAC]"
                   : "bg-[#E8F1FB] text-[#123D78] border-[#93C5FD]"
               }`}
             >
-              <Radio className={`w-3.5 h-3.5 ${sseConnected ? "animate-pulse" : ""}`} />
-              {sseConnected ? "Live SSE Connected" : "Sync Polling Active"}
+              <Radio className={`w-3.5 h-3.5 ${wsConnected || sseConnected ? "animate-pulse" : ""}`} />
+              {wsConnected && sseConnected
+                ? "WS + SSE Live"
+                : wsConnected
+                  ? "WS Live Connected"
+                  : sseConnected
+                    ? "Live SSE Connected"
+                    : "Sync Polling Active"}
             </span>
 
             {statusInfo && (
@@ -641,13 +653,54 @@ export function TelemetryPanel({ userRole }: { userRole?: string | null }) {
           </div>
 
           {/* Active SCADA Alerts Feed */}
-          {alerts.length > 0 && (
+          {(activeLiveAlerts.length > 0 || alerts.length > 0) && (
             <div className="p-5 rounded-3xl border border-[#FCA5A5] bg-[#FEF2F2]/60 space-y-3">
               <h4 className="text-sm font-extrabold text-[#B91C1C] flex items-center gap-2">
                 <ShieldAlert className="w-4 h-4" />
-                <span>Active Hardware Threshold Alerts ({alerts.length})</span>
+                <span>
+                  Active Hardware Threshold Alerts (
+                  {activeLiveAlerts.length + alerts.length})
+                </span>
               </h4>
               <div className="space-y-2">
+                {activeLiveAlerts.slice(0, 4).map((alt) => (
+                  <div
+                    key={getLiveAlertKey(alt)}
+                    className="p-3.5 rounded-2xl border border-[#EF4444] bg-white flex flex-wrap items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FEE2E2] text-[#B91C1C]">
+                          {alt.severity} · WS LIVE
+                        </span>
+                        <span className="font-mono font-bold text-[#14243A]">
+                          {alt.asset_id}
+                        </span>
+                        <span className="font-bold text-[#14243A]">{alt.title}</span>
+                      </div>
+                      <p className="text-[#526174]">{alt.message}</p>
+                    </div>
+                    {canOperate && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => requestCreateWorkOrder(alt.asset_id)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#1769C2] text-white font-bold cursor-pointer"
+                        >
+                          <Wrench className="w-3 h-3" />
+                          <span>Create WO</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void acknowledgeLiveAlertItem(alt)}
+                          className="px-3 py-1.5 rounded-xl border border-[#DCE3EC] text-[#14243A] font-bold cursor-pointer"
+                        >
+                          Acknowledge
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
                 {alerts.slice(0, 6).map((alt) => (
                   <div
                     key={alt.id}
