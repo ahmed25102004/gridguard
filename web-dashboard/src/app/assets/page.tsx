@@ -782,7 +782,7 @@ export default function AssetsPage() {
                         className="flex-1 py-2.5 px-3 rounded-2xl bg-[#64B5F6] hover:bg-[#90CAF9] text-[#0D1B2A] font-extrabold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
                       >
                         <Sparkles className="w-3.5 h-3.5" />
-                        <span>Ask AI Copilot</span>
+                        <span>Ask AI Assistant</span>
                       </button>
                       <button
                         type="button"

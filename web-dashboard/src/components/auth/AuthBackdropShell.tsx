@@ -83,7 +83,7 @@ export function AuthBackdropShell({
             <div className="hidden sm:grid grid-cols-3 gap-3 pt-2 max-w-xl mx-auto lg:mx-0">
               <div className="p-3 rounded-2xl bg-[#0B1424]/60 backdrop-blur-md border border-white/15 text-left space-y-1">
                 <Sparkles className="w-4 h-4 text-[#FDE68A]" />
-                <div className="text-xs font-bold text-white">AI Copilot</div>
+                <div className="text-xs font-bold text-white">AI Assistant</div>
                 <div className="text-[10px] text-white/75">
                   Verified OEM citations
                 </div>

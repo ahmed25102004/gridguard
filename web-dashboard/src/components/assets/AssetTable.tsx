@@ -884,7 +884,7 @@ export function AssetTable({
                   className="w-full py-3 rounded-2xl bg-[#64B5F6] hover:bg-[#90CAF9] text-[#0D1B2A] font-extrabold text-xs flex items-center justify-center gap-2 transition cursor-pointer"
                 >
                   <Sparkles className="w-4 h-4" />
-                  <span>Ask AI Copilot About This Equipment</span>
+                  <span>Ask AI Assistant About This Equipment</span>
                 </button>
 
                 <button

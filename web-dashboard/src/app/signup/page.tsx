@@ -77,7 +77,7 @@ export default function SignUpPage() {
       badgeText="Substation Engineering Registration"
       heroTitle="Create Your"
       heroHighlight="GridGuard Account"
-      heroSubtitle="Join the substation intelligence portal with private AI Copilot chat threads, live GIS telemetry, and assigned field operations."
+      heroSubtitle="Join the substation intelligence portal with private AI Assistant chat threads, live GIS telemetry, and assigned field operations."
     >
       <div className="text-center">
         <h2 className="text-2xl font-extrabold text-[#0D1B2A] tracking-tight">

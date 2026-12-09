@@ -1,6 +1,13 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { getAccessToken } from "../../lib/api/client";
+import {
+  acknowledgeLiveAlert,
+  fetchLiveAlerts,
+  LiveAlertPayload,
+  subscribeAlertWebSocket,
+} from "../../lib/api/telemetry";
 
 export type NavTab =
   | "overview"
@@ -50,6 +57,22 @@ interface DashboardContextType {
   setActiveWorkOrderTitle: (title: string | null) => void;
   workOrderNoteDraft: { nonce: number; text: string } | null;
   insertNoteIntoWorkOrder: (text: string) => void;
+  wsConnected: boolean;
+  liveAlerts: LiveAlertPayload[];
+  activeLiveAlerts: LiveAlertPayload[];
+  toastAlerts: LiveAlertPayload[];
+  acknowledgeLiveAlertItem: (alert: LiveAlertPayload) => Promise<void>;
+  dismissToastAlert: (alertKey: string) => void;
+  refreshLiveAlerts: () => Promise<void>;
+}
+
+export function getLiveAlertKey(alert: LiveAlertPayload): string {
+  return (
+    alert.alert_uid ||
+    (alert.alert_id !== undefined && alert.alert_id !== null
+      ? String(alert.alert_id)
+      : alert.event_id)
+  );
 }
 
 const DashboardContext = createContext<DashboardContextType | undefined>(undefined);
@@ -93,6 +116,108 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     nonce: number;
     text: string;
   } | null>(null);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [liveAlerts, setLiveAlerts] = useState<LiveAlertPayload[]>([]);
+  const [toastAlerts, setToastAlerts] = useState<LiveAlertPayload[]>([]);
+
+  const refreshLiveAlerts = useCallback(async () => {
+    if (typeof window === "undefined" || !getAccessToken()) return;
+    try {
+      const items = await fetchLiveAlerts({
+        include_acknowledged: false,
+        limit: 50,
+      });
+      if (Array.isArray(items)) {
+        setLiveAlerts(items);
+      }
+    } catch {
+      // Ignore offline/unmocked fetch errors cleanly
+    }
+  }, []);
+
+  const dismissToastAlert = useCallback((key: string) => {
+    setToastAlerts((prev) => prev.filter((a) => getLiveAlertKey(a) !== key));
+  }, []);
+
+  const acknowledgeLiveAlertItem = useCallback(
+    async (alert: LiveAlertPayload) => {
+      const key = getLiveAlertKey(alert);
+      setLiveAlerts((prev) =>
+        prev.map((a) =>
+          getLiveAlertKey(a) === key
+            ? { ...a, acknowledged: true, status: "ACKNOWLEDGED" }
+            : a
+        )
+      );
+      dismissToastAlert(key);
+      if (alert.alert_uid || (alert.alert_id !== undefined && alert.alert_id !== null)) {
+        await acknowledgeLiveAlert(alert.alert_uid || alert.alert_id!);
+      }
+    },
+    [dismissToastAlert]
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const path = window.location.pathname;
+    if (path === "/login" || path === "/signup") return;
+    if (!getAccessToken()) return;
+
+    void refreshLiveAlerts();
+
+    const unsubscribe = subscribeAlertWebSocket(
+      (incoming) => {
+        const key = getLiveAlertKey(incoming);
+        if (incoming.event_type === "ALERT_ACKNOWLEDGED" || incoming.acknowledged) {
+          setLiveAlerts((prev) =>
+            prev.map((a) =>
+              getLiveAlertKey(a) === key
+                ? { ...a, acknowledged: true, status: "ACKNOWLEDGED" }
+                : a
+            )
+          );
+          setToastAlerts((prev) => prev.filter((a) => getLiveAlertKey(a) !== key));
+          return;
+        }
+
+        setLiveAlerts((prev) => {
+          const rest = prev.filter((a) => getLiveAlertKey(a) !== key);
+          return [incoming, ...rest].slice(0, 100);
+        });
+
+        setToastAlerts((prev) => {
+          const rest = prev.filter((a) => getLiveAlertKey(a) !== key);
+          return [incoming, ...rest].slice(0, 4);
+        });
+
+        // Non-critical notifications auto-dismiss after 8s; CRITICAL stays pinned until closed/acked
+        if (incoming.severity !== "CRITICAL") {
+          setTimeout(() => {
+            setToastAlerts((prev) => prev.filter((a) => getLiveAlertKey(a) !== key));
+          }, 8000);
+        }
+      },
+      setWsConnected
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [refreshLiveAlerts]);
+
+  const activeLiveAlerts = useMemo(
+    () =>
+      liveAlerts.filter(
+        (a) =>
+          !a.acknowledged &&
+          a.status !== "ACKNOWLEDGED" &&
+          (selectedSubstationId === undefined ||
+            a.substation_id === undefined ||
+            a.substation_id === null ||
+            a.substation_id === selectedSubstationId)
+      ),
+    [liveAlerts, selectedSubstationId]
+  );
 
   const setActiveTab = (tab: NavTab) => {
     setActiveTabState(tab);
@@ -260,6 +385,13 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         setActiveWorkOrderTitle,
         workOrderNoteDraft,
         insertNoteIntoWorkOrder,
+        wsConnected,
+        liveAlerts,
+        activeLiveAlerts,
+        toastAlerts,
+        acknowledgeLiveAlertItem,
+        dismissToastAlert,
+        refreshLiveAlerts,
       }}
     >
       {children}
