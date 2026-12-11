@@ -103,3 +103,7 @@ deployments/emqx/mqtt_credentials.env
 main
 
 ai-service/data/*.db
+
+iot-firmware/include/secrets.h
+
+iot-firmware/.pio/
