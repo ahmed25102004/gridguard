@@ -291,3 +291,86 @@ def test_before_vs_after_rag_evaluation_comparison():
     assert comp.improved.precision_at_k >= comp.baseline.precision_at_k
     assert comp.improved.faithfulness_groundedness >= comp.baseline.faithfulness_groundedness
     assert comp.improved.citation_accuracy >= comp.baseline.citation_accuracy
+
+
+
+def test_bilingual_arabic_full_chunk_claim_verification(monkeypatch):
+    """
+    When multiple chunks belong to the same (document_name, page_num), claim verification
+    must check against the FULL combined page passages rather than a single chunk/excerpt,
+    and must support bilingual Arabic explanations with English technical parentheticals.
+    """
+    from src.prompts import qa_prompt as qp
+
+    monkeypatch.setattr(qp.settings, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(
+        qp,
+        "_invoke_genai_text",
+        lambda *a, **kw: (
+            "- **خزان التمدد (`Oil conservator`):** يتم الفحص الداخلي كل سنتين (`Two Years`) وتنظيفه عند الحاجة "
+            "[Document: ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf | Page: 30]"
+        ),
+    )
+
+    chunk_top = Citation(
+        document_name="ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+        manual_id="ABB_DIST_TRAFO_01",
+        manufacturer="ABB",
+        asset_type="transformer",
+        page_num=30,
+        similarity_score=0.81,
+        relevance_score=0.95,
+        verified=True,
+        excerpt="6 RECOMMENDED MAINTENANCE SCHEDULE | 1 | Hourly / Daily | Ambient Temp",
+    )
+    chunk_bottom = Citation(
+        document_name="ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+        manual_id="ABB_DIST_TRAFO_01",
+        manufacturer="ABB",
+        asset_type="transformer",
+        page_num=30,
+        similarity_score=0.76,
+        relevance_score=0.92,
+        verified=True,
+        excerpt="| 20 | Two Years | Oil conservator | Internal inspection | Clean if necessary |",
+    )
+
+    resp = qp.generate_grounded_answer(
+        query="ما هي مدة فحص خزان الزيت (Oil conservator) في صفحة 30؟",
+        citations=[chunk_top, chunk_bottom],
+        output_language="ar",
+    )
+    assert resp.verification_status == VerificationStatus.VERIFIED_MANUAL_ANSWER.value
+    assert resp.is_grounded is True
+    assert "Oil conservator" in resp.answer
+
+
+def test_genai_sdk_model_config_and_fallback_chain(monkeypatch):
+    """
+    Verify `_invoke_genai_text` uses `google-genai` `ThinkingConfig(thinking_budget=0)` on
+    gemini-3.1-flash-lite and gracefully falls back to gemini-3.5-flash-lite without thinking_budget.
+    """
+    from types import SimpleNamespace
+    from src.prompts import qa_prompt as qp
+
+    seen_calls = []
+
+    class FakeModels:
+        def generate_content(self, *, model, contents, config):
+            seen_calls.append((model, getattr(config, "thinking_config", None), config.http_options.timeout))
+            if model == "gemini-3.1-flash-lite":
+                raise RuntimeError("transient 429")
+            return SimpleNamespace(text="Grounded fallback reply")
+
+    monkeypatch.setattr(qp.settings, "GEMINI_CHAT_MODEL", "gemini-3.1-flash-lite")
+    monkeypatch.setattr(qp.settings, "GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite")
+    monkeypatch.setattr(qp, "get_genai_client", lambda *a, **kw: SimpleNamespace(models=FakeModels()))
+
+    out = qp._invoke_genai_text("Test prompt", max_tokens=150, budget_seconds=2.5)
+    assert out == "Grounded fallback reply"
+    assert len(seen_calls) == 2
+    assert seen_calls[0][0] == "gemini-3.1-flash-lite"
+    assert seen_calls[0][1] is not None and seen_calls[0][1].thinking_budget == 0
+    assert seen_calls[0][2] >= 500
+    assert seen_calls[1][0] == "gemini-3.5-flash-lite"
+    assert seen_calls[1][1] is None

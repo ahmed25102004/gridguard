@@ -76,7 +76,7 @@ def test_default_threshold_is_0_70(engine: CitationVerificationEngine):
     assert engine.similarity_threshold == pytest.approx(0.70)
     assert Settings(_env_file=None).SIMILARITY_THRESHOLD == pytest.approx(0.70)
     assert settings.SIMILARITY_THRESHOLD == pytest.approx(0.70)
-    assert settings.GEMINI_CHAT_MODEL == "gemini-3.5-flash-lite"
+    assert settings.GEMINI_CHAT_MODEL == "gemini-3.1-flash-lite"
     assert settings.USE_HYBRID_SEARCH is True
 
 

@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 import re
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 from ..config import settings
@@ -369,8 +370,10 @@ def build_qa_prompt(
     )
     if output_language == "ar":
         system_part += (
-            "\n7. ARABIC EXPLANATION MODE: Explain the answer clearly in Arabic while keeping exact "
-            "technical numbers, units, and `[Document: <document_name> | Page: <page_num>]` citations verbatim."
+            "\n7. ARABIC EXPLANATION MODE: Explain the answer clearly in crisp, natural "
+            "technical Arabic (you may include key English OEM terms/units like `OTI`, `WTI`, "
+            "`BDV`, `Oil conservator`, `SF6`, `kV`, `bar`, `°C`, `Two Years` in parentheses "
+            "where helpful), while preserving every `[Document: <document_name> | Page: <page_num>]` citation verbatim."
         )
     context_block = format_context_block(citations)
     user_part = USER_PROMPT_TEMPLATE.format(
@@ -395,33 +398,22 @@ def _generate_general_knowledge_fallback(
 
     # Optional fast Gemini synthesis in General Knowledge Mode (strictly unverified label)
     if settings.GEMINI_API_KEY and not partial_manual_citations:
-        try:
-            import google.generativeai as genai
-            genai.configure(api_key=settings.GEMINI_API_KEY)
-            prompt = GENERAL_KNOWLEDGE_PROMPT.format(
-                query=qu.original_query,
-                language="Arabic" if wants_arabic else "English",
-            )
-            llm = genai.GenerativeModel(settings.GEMINI_CHAT_MODEL)
-            resp = llm.generate_content(
-                prompt,
-                generation_config={"max_output_tokens": 260},
-                request_options={"timeout": 1.8},
-            )
-            txt = (resp.text or "").strip() if resp else ""
-            if txt:
-                # Guarantee zero fabricated manual citation tags slip into general knowledge answers
-                txt = re.sub(r"\[Document:[^\]]*\]?", "", txt).strip()
-                if "not verified by" not in txt.lower() and "غير موثق" not in txt:
-                    prefix = (
-                        "**معرفة هندسية عامة (غير موثقة من الكتيبات المتاحة):**\n"
-                        if wants_arabic
-                        else "**General Engineering Knowledge (Not Verified by Manuals):**\n"
-                    )
-                    txt = f"{prefix}{txt}"
-                return txt
-        except Exception:
-            pass
+        prompt = GENERAL_KNOWLEDGE_PROMPT.format(
+            query=qu.original_query,
+            language="Arabic" if wants_arabic else "English",
+        )
+        txt = _invoke_genai_text(prompt, max_tokens=260, budget_seconds=2.4)
+        if txt:
+            # Guarantee zero fabricated manual citation tags slip into general knowledge answers
+            txt = re.sub(r"\[Document:[^\]]*\]?", "", txt).strip()
+            if "not verified by" not in txt.lower() and "غير موثق" not in txt:
+                prefix = (
+                    "**معرفة هندسية عامة (غير موثقة من الكتيبات المتاحة):**\n"
+                    if wants_arabic
+                    else "**General Engineering Knowledge (Not Verified by Manuals):**\n"
+                )
+                txt = f"{prefix}{txt}"
+            return txt
 
     if qu.intent == QueryIntent.OPERATING_PRINCIPLE and (qu.equipment == "transformer" or "transformer" in q_low or "محول" in qu.original_query):
         if wants_arabic:
@@ -479,6 +471,93 @@ def _is_toc_line(line: str) -> bool:
 
 
 _LLM_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="gg_gemini")
+_CLIENT_LOCK = threading.Lock()
+_CACHED_CLIENT: Any = None
+_CACHED_API_KEY: Optional[str] = None
+
+
+def get_genai_client(api_key: Optional[str] = None) -> Optional[Any]:
+    """Return a cached thread-safe `google.genai.Client` reusing HTTP/TLS pools."""
+    global _CACHED_CLIENT, _CACHED_API_KEY
+    key = api_key if api_key is not None else settings.GEMINI_API_KEY
+    if not key:
+        return None
+    with _CLIENT_LOCK:
+        if _CACHED_CLIENT is not None and _CACHED_API_KEY == key:
+            return _CACHED_CLIENT
+        from google import genai
+
+        _CACHED_CLIENT = genai.Client(api_key=key)
+        _CACHED_API_KEY = key
+        return _CACHED_CLIENT
+
+
+def _candidate_chat_models() -> List[str]:
+    models: List[str] = []
+    primary = (settings.GEMINI_CHAT_MODEL or "").strip()
+    if primary:
+        models.append(primary)
+    for raw in (settings.GEMINI_FALLBACK_MODELS or "").split(","):
+        m = raw.strip()
+        if m and m not in models:
+            models.append(m)
+    return models
+
+
+def _build_genai_config(model_name: str, max_tokens: int, timeout_ms: int, types_mod: Any) -> Any:
+    kwargs: Dict[str, Any] = {
+        "max_output_tokens": max_tokens,
+        "temperature": 0.1,
+        "http_options": types_mod.HttpOptions(timeout=max(500, int(timeout_ms))),
+    }
+    low = model_name.lower()
+    if "2.5" in low or "3.1" in low or "3-flash" in low:
+        kwargs["thinking_config"] = types_mod.ThinkingConfig(thinking_budget=0)
+    return types_mod.GenerateContentConfig(**kwargs)
+
+
+def _invoke_genai_text(
+    prompt: str,
+    *,
+    max_tokens: int = 350,
+    budget_seconds: float = 2.7,
+) -> str:
+    """
+    Invoke Google GenAI SDK cleanly with dynamic remaining latency budget and
+    fast fallback across configured flash-lite models so Backend's 4.0s SLA holds.
+    """
+    try:
+        client = get_genai_client()
+        if client is None:
+            return ""
+        from google.genai import types
+    except Exception:
+        return ""
+
+    deadline = time.monotonic() + max(0.5, float(budget_seconds))
+    for model_name in _candidate_chat_models():
+        remaining = deadline - time.monotonic()
+        if remaining < 0.65:
+            break
+
+        def _call(m: str = model_name, rem: float = remaining) -> str:
+            cfg = _build_genai_config(m, max_tokens, int(rem * 1000), types)
+            resp = client.models.generate_content(
+                model=m,
+                contents=prompt,
+                config=cfg,
+            )
+            return (getattr(resp, "text", None) or "").strip()
+
+        future = _LLM_EXECUTOR.submit(_call)
+        try:
+            text = future.result(timeout=remaining)
+            if text:
+                return text
+        except (FuturesTimeoutError, Exception):
+            # Immediately fall through to fallback model if budget permits
+            continue
+    return ""
 
 
 def _extract_table_rows_for_query(
@@ -641,6 +720,7 @@ def generate_grounded_answer(
     query_understanding: Optional[QueryUnderstandingResult] = None,
     relevance_report: Optional[RetrievalRelevanceReport] = None,
     had_raw_candidates: bool = True,
+    llm_budget_seconds: float = 2.7,
 ) -> QueryResponse:
     """
     Synthesize a verified, partially-supported, general-knowledge, or insufficient-evidence
@@ -878,37 +958,24 @@ def generate_grounded_answer(
     final_status = VerificationStatus.VERIFIED_MANUAL_ANSWER
     status_reason = "Verified against relevant OEM equipment manual passages."
 
-    # Optional LLM synthesis when GEMINI_API_KEY is configured, bounded strictly by wall-clock Future timeout
+    # Primary LLM synthesis via `google-genai`, bounded cleanly within Backend's 4.0s SLA
     if settings.GEMINI_API_KEY:
         try:
-            import google.generativeai as genai
             from ..rag.citation_engine import CitationVerificationEngine
             from ..rag.provenance_tracker import ProvenanceTracker
 
-            genai.configure(api_key=settings.GEMINI_API_KEY)
             qa_prompt = build_qa_prompt(
                 query=query,
                 citations=valid_citations,
                 output_language=detected_lang,
                 qu=qu,
             )
-            max_tokens = 450 if (qu.requested_page is not None or qu.requests_table) else 300
-            wall_timeout = 1.9
-
-            def _call_gemini() -> str:
-                llm = genai.GenerativeModel(settings.GEMINI_CHAT_MODEL)
-                resp = llm.generate_content(
-                    qa_prompt,
-                    generation_config={"max_output_tokens": max_tokens},
-                    request_options={"timeout": wall_timeout},
-                )
-                return (resp.text or "").strip() if resp else ""
-
-            future = _LLM_EXECUTOR.submit(_call_gemini)
-            try:
-                raw_llm_text = future.result(timeout=wall_timeout)
-            except (FuturesTimeoutError, Exception):
-                raw_llm_text = ""
+            max_tokens = 480 if (qu.requested_page is not None or qu.requests_table) else 340
+            raw_llm_text = _invoke_genai_text(
+                qa_prompt,
+                max_tokens=max_tokens,
+                budget_seconds=llm_budget_seconds,
+            )
 
             if raw_llm_text:
                 if UNGROUNDED_FALLBACK_MESSAGE in raw_llm_text:
@@ -923,7 +990,7 @@ def generate_grounded_answer(
                         final_status = VerificationStatus.INSUFFICIENT_EVIDENCE
                         status_reason = "Synthesizer determined retrieved manual passages lacked sufficient evidence."
                 else:
-                    # Verify inline citations + claim-to-passage support
+                    # Verify inline citations + claim-to-passage support against FULL combined page chunks
                     verifier_tracker = provenance_tracker
                     if verifier_tracker is None or verifier_tracker.is_empty():
                         verifier_tracker = ProvenanceTracker()
@@ -940,9 +1007,23 @@ def generate_grounded_answer(
                         provenance_tracker=verifier_tracker,
                         similarity_threshold=threshold,
                     )
-                    cit_by_pair = {(c.document_name.lower(), c.page_num): c for c in valid_citations}
+
+                    # Combine all retrieved chunks per (doc, page) + full indexed page text if available
+                    passage_parts_by_pair: Dict[Tuple[str, int], List[str]] = {}
+                    for c in valid_citations:
+                        pair = (c.document_name.lower(), c.page_num)
+                        passage_parts_by_pair.setdefault(pair, []).append(c.excerpt)
+                    full_passage_by_pair: Dict[Tuple[str, int], str] = {}
+                    for pair, parts in passage_parts_by_pair.items():
+                        combined = "\n".join(parts)
+                        if verifier_tracker is not None and hasattr(verifier_tracker, "get_page_text"):
+                            page_full = verifier_tracker.get_page_text(pair[0], pair[1])
+                            if page_full:
+                                combined = f"{combined}\n{page_full}"
+                        full_passage_by_pair[pair] = combined
+
                     cleaned_answer, _hallucinations = verifier._verify_inline_citations(
-                        raw_llm_text, allowed_pairs=set(cit_by_pair.keys())
+                        raw_llm_text, allowed_pairs=set(full_passage_by_pair.keys())
                     )
                     cleaned_answer = re.sub(r"\[Document:[^\]]*$", "", cleaned_answer).rstrip()
 
@@ -951,10 +1032,10 @@ def generate_grounded_answer(
                         m = re.search(r"\[Document:\s*([^|\]]+?)\s*\|\s*Page:\s*(\d+)\]", line)
                         if m:
                             key = (m.group(1).strip().lower(), int(m.group(2)))
-                            matched_cit = cit_by_pair.get(key)
-                            if matched_cit:
+                            matched_passage = full_passage_by_pair.get(key)
+                            if matched_passage:
                                 claim_txt = re.sub(r"\[Document:[^\]]+\]", "", line).strip()
-                                ok_claim, _ = verify_claim_support(claim_txt, matched_cit.excerpt)
+                                ok_claim, _ = verify_claim_support(claim_txt, matched_passage)
                                 if not ok_claim and len(claim_txt) > 25:
                                     unsupported_lines += 1
 
