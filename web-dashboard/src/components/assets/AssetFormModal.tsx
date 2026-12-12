@@ -55,6 +55,9 @@ export function AssetFormModal({
   const [modelNumber, setModelNumber] = useState(
     initialAsset?.model_number ?? ""
   );
+  const [serialNumber, setSerialNumber] = useState(
+    initialAsset?.serial_number ?? ""
+  );
   const [capacityKva, setCapacityKva] = useState(
     initialAsset?.capacity_kva !== undefined ? String(initialAsset.capacity_kva) : ""
   );
@@ -78,12 +81,16 @@ export function AssetFormModal({
   const [latitude, setLatitude] = useState(
     initialAsset?.location?.latitude !== undefined
       ? String(initialAsset.location.latitude)
-      : "30.0444"
+      : mode === "create"
+        ? "30.0444"
+        : ""
   );
   const [longitude, setLongitude] = useState(
     initialAsset?.location?.longitude !== undefined
       ? String(initialAsset.location.longitude)
-      : "31.2357"
+      : mode === "create"
+        ? "31.2357"
+        : ""
   );
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -113,24 +120,38 @@ export function AssetFormModal({
       return;
     }
 
+    const latStr = latitude.trim();
+    const lonStr = longitude.trim();
+    const lat = Number(latStr);
+    const lon = Number(lonStr);
+    const hasPartialCoords = (latStr !== "" && lonStr === "") || (latStr === "" && lonStr !== "");
+    if (hasPartialCoords) {
+      setErrorMsg("Please provide both Latitude and Longitude coordinates.");
+      return;
+    }
+    const hasValidCoords = latStr !== "" && lonStr !== "";
+    if (hasValidCoords) {
+      if (Number.isNaN(lat) || lat < -90 || lat > 90) {
+        setErrorMsg("Latitude must be between -90 and 90.");
+        return;
+      }
+      if (Number.isNaN(lon) || lon < -180 || lon > 180) {
+        setErrorMsg("Longitude must be between -180 and 180.");
+        return;
+      }
+    }
+
     setSaving(true);
     try {
       let saved: Asset;
       if (mode === "create") {
-        const lat = Number(latitude);
-        const lon = Number(longitude);
-        const hasValidCoords =
-          latitude.trim() !== "" &&
-          longitude.trim() !== "" &&
-          !Number.isNaN(lat) &&
-          !Number.isNaN(lon);
-
         saved = await createAsset({
           asset_id: assetCode.trim(),
           name: name.trim(),
           asset_type: assetType,
           manufacturer: manufacturer.trim(),
           ...(modelNumber.trim() ? { model_number: modelNumber.trim() } : {}),
+          ...(serialNumber.trim() ? { serial_number: serialNumber.trim() } : {}),
           ...(capacityKva.trim() ? { capacity_kva: Number(capacityKva) } : {}),
           ...(voltageKv.trim() ? { voltage_rating_kv: Number(voltageKv) } : {}),
           status,
@@ -153,11 +174,22 @@ export function AssetFormModal({
           asset_type: assetType,
           manufacturer: manufacturer.trim(),
           ...(modelNumber.trim() ? { model_number: modelNumber.trim() } : {}),
+          ...(serialNumber.trim() ? { serial_number: serialNumber.trim() } : {}),
           ...(capacityKva.trim() ? { capacity_kva: Number(capacityKva) } : {}),
           ...(voltageKv.trim() ? { voltage_rating_kv: Number(voltageKv) } : {}),
           status,
           health_score: parsedHealth,
           substation_id: substationId,
+          ...(hasValidCoords
+            ? {
+                location: {
+                  name: initialAsset.location?.name ?? `${name.trim()} Site`,
+                  address: initialAsset.location?.address,
+                  latitude: lat,
+                  longitude: lon,
+                },
+              }
+            : {}),
         });
       }
       onSaved(saved);
@@ -363,7 +395,7 @@ export function AssetFormModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="font-bold text-[#14243A] block mb-1">
                 Model Number
@@ -373,7 +405,21 @@ export function AssetFormModal({
                 value={modelNumber}
                 onChange={(e) => setModelNumber(e.target.value)}
                 placeholder="e.g. 8DA10"
-                className="w-full px-3.5 py-2.5 border border-[#DCE3EC] bg-[#F8FAFC] text-[#14243A] rounded-xl"
+                aria-label="Model Number"
+                className="w-full px-3.5 py-2.5 border border-[#DCE3EC] bg-[#F8FAFC] text-[#14243A] rounded-xl focus:bg-white focus:outline-none focus:border-[#1769C2]"
+              />
+            </div>
+            <div>
+              <label className="font-bold text-[#14243A] block mb-1">
+                Serial Number
+              </label>
+              <input
+                type="text"
+                value={serialNumber}
+                onChange={(e) => setSerialNumber(e.target.value)}
+                placeholder="e.g. SN-ABB-8899"
+                aria-label="Serial Number"
+                className="w-full px-3.5 py-2.5 border border-[#DCE3EC] bg-[#F8FAFC] text-[#14243A] rounded-xl focus:bg-white focus:outline-none focus:border-[#1769C2]"
               />
             </div>
             <div>
@@ -387,39 +433,42 @@ export function AssetFormModal({
                 value={voltageKv}
                 onChange={(e) => setVoltageKv(e.target.value)}
                 placeholder="33"
-                className="w-full px-3.5 py-2.5 border border-[#DCE3EC] bg-[#F8FAFC] text-[#14243A] rounded-xl"
+                aria-label="Voltage Rating kV"
+                className="w-full px-3.5 py-2.5 border border-[#DCE3EC] bg-[#F8FAFC] text-[#14243A] rounded-xl focus:bg-white focus:outline-none focus:border-[#1769C2]"
               />
             </div>
           </div>
 
-          {mode === "create" && (
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="font-bold text-[#14243A] block mb-1">
-                  Latitude
-                </label>
-                <input
-                  type="number"
-                  step="0.0001"
-                  value={latitude}
-                  onChange={(e) => setLatitude(e.target.value)}
-                  className="w-full px-3.5 py-2.5 border border-[#DCE3EC] bg-[#F8FAFC] text-[#14243A] rounded-xl"
-                />
-              </div>
-              <div>
-                <label className="font-bold text-[#14243A] block mb-1">
-                  Longitude
-                </label>
-                <input
-                  type="number"
-                  step="0.0001"
-                  value={longitude}
-                  onChange={(e) => setLongitude(e.target.value)}
-                  className="w-full px-3.5 py-2.5 border border-[#DCE3EC] bg-[#F8FAFC] text-[#14243A] rounded-xl"
-                />
-              </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="font-bold text-[#14243A] block mb-1">
+                GPS Latitude
+              </label>
+              <input
+                type="number"
+                step="0.0001"
+                value={latitude}
+                onChange={(e) => setLatitude(e.target.value)}
+                placeholder="30.0444"
+                aria-label="GPS Latitude"
+                className="w-full px-3.5 py-2.5 border border-[#DCE3EC] bg-[#F8FAFC] text-[#14243A] rounded-xl focus:bg-white focus:outline-none focus:border-[#1769C2]"
+              />
             </div>
-          )}
+            <div>
+              <label className="font-bold text-[#14243A] block mb-1">
+                GPS Longitude
+              </label>
+              <input
+                type="number"
+                step="0.0001"
+                value={longitude}
+                onChange={(e) => setLongitude(e.target.value)}
+                placeholder="31.2357"
+                aria-label="GPS Longitude"
+                className="w-full px-3.5 py-2.5 border border-[#DCE3EC] bg-[#F8FAFC] text-[#14243A] rounded-xl focus:bg-white focus:outline-none focus:border-[#1769C2]"
+              />
+            </div>
+          </div>
 
           <div className="flex justify-end gap-2.5 pt-3 border-t border-[#E5EBF3]">
             <button
