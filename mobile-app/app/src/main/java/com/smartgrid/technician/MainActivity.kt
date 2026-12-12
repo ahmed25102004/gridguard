@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
@@ -71,6 +72,8 @@ import com.smartgrid.technician.features.assets.ui.AssetDetailScreen
 import com.smartgrid.technician.features.assets.ui.AssetDetailViewModel
 import com.smartgrid.technician.features.assets.ui.AssetListScreen
 import com.smartgrid.technician.features.assets.ui.AssetListViewModel
+import com.smartgrid.technician.features.assistant.presentation.AiChatScreen
+import com.smartgrid.technician.features.assistant.viewmodel.AiChatViewModel
 import com.smartgrid.technician.features.auth.AuthState
 import com.smartgrid.technician.features.auth.AuthViewModel
 import com.smartgrid.technician.features.auth.LoginScreen
@@ -163,6 +166,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val aiChatViewModel: AiChatViewModel by viewModels {
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                val app = application as SmartGridApplication
+                return AiChatViewModel(
+                    assistantRepository = app.container.assistantRepository,
+                    connectivityObserver = app.container.connectivityObserver
+                ) as T
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -245,6 +261,13 @@ class MainActivity : ComponentActivity() {
                                         onBackClick = { currentDestination = "task_detail" }
                                     )
                                 }
+                                "assistant" -> {
+                                    BackHandler { currentDestination = "dashboard" }
+                                    AiChatScreen(
+                                        viewModel = aiChatViewModel,
+                                        onBackClick = { currentDestination = "dashboard" }
+                                    )
+                                }
                                 else -> {
                                     TechnicianWorkspaceScreen(
                                         session = authenticatedState.session,
@@ -253,6 +276,10 @@ class MainActivity : ComponentActivity() {
                                         onNavigateToTasks = {
                                             taskListViewModel.loadTasks()
                                             currentDestination = "tasks"
+                                        },
+                                        onNavigateToAssistant = {
+                                            aiChatViewModel.loadHistory()
+                                            currentDestination = "assistant"
                                         },
                                         onLogout = { authViewModel.logout() }
                                     )
@@ -275,6 +302,7 @@ fun TechnicianWorkspaceScreen(
     isOffline: Boolean,
     onNavigateToAssets: () -> Unit,
     onNavigateToTasks: () -> Unit,
+    onNavigateToAssistant: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -427,6 +455,65 @@ fun TechnicianWorkspaceScreen(
                             color = bannerTint.copy(alpha = 0.85f)
                         )
                     }
+                }
+            }
+
+            // ── TECHNICAL AI ASSISTANT ACTION CARD (SPRINT 4) ───────────
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onNavigateToAssistant),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ElectricBlueContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SmartToy,
+                                contentDescription = null,
+                                tint = ElectricBlue,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column {
+                            Text(
+                                text = "Technical AI Assistant",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = AppTextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "RAG Q&A, Citations & Offline OEM Manuals",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SlateBlue
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = "Navigate to Technical AI Assistant",
+                        tint = ElectricBlue
+                    )
                 }
             }
 

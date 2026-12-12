@@ -2,7 +2,9 @@ package com.smartgrid.technician.core.di
 
 import android.content.Context
 import com.smartgrid.technician.BuildConfig
+import com.smartgrid.technician.core.database.ChatHistoryDao
 import com.smartgrid.technician.core.database.LocalDb
+import com.smartgrid.technician.core.database.SqlCipherChatHistoryDao
 import com.smartgrid.technician.core.database.SqlCipherLocalDb
 import com.smartgrid.technician.core.database.SqlCipherWorkOrderDao
 import com.smartgrid.technician.core.database.WorkOrderDao
@@ -14,6 +16,10 @@ import com.smartgrid.technician.core.security.KeystoreSecureStorage
 import com.smartgrid.technician.core.security.SecureStorage
 import com.smartgrid.technician.features.assets.data.AssetRepository
 import com.smartgrid.technician.features.assets.data.AssetRepositoryImpl
+import com.smartgrid.technician.features.assistant.repository.AssistantRemoteDataSource
+import com.smartgrid.technician.features.assistant.repository.AssistantRepository
+import com.smartgrid.technician.features.assistant.repository.AssistantRepositoryImpl
+import com.smartgrid.technician.features.assistant.repository.ConfigurableAssistantRemoteDataSource
 import com.smartgrid.technician.features.auth.AuthRepository
 import com.smartgrid.technician.features.auth.AuthRepositoryImpl
 import com.smartgrid.technician.features.tasks.data.TaskRepository
@@ -26,11 +32,13 @@ interface AppContainer {
     val secureStorage: SecureStorage
     val localDb: LocalDb
     val workOrderDao: WorkOrderDao
+    val chatHistoryDao: ChatHistoryDao
     val connectivityObserver: ConnectivityObserver
     val apiService: ApiService
     val authRepository: AuthRepository
     val assetRepository: AssetRepository
     val taskRepository: TaskRepository
+    val assistantRepository: AssistantRepository
 }
 
 class DefaultAppContainer(private val context: Context) : AppContainer {
@@ -53,15 +61,22 @@ class DefaultAppContainer(private val context: Context) : AppContainer {
         SqlCipherWorkOrderDao(localDb as SqlCipherLocalDb)
     }
 
+    override val chatHistoryDao: ChatHistoryDao by lazy {
+        SqlCipherChatHistoryDao(localDb as SqlCipherLocalDb)
+    }
+
     override val connectivityObserver: ConnectivityObserver by lazy {
         NetworkConnectivityObserver(context)
     }
 
-    override val apiService: ApiService by lazy {
-        val okHttpClient = ApiClient.createOkHttpClient(
+    private val okHttpClient by lazy {
+        ApiClient.createOkHttpClient(
             tokenProvider = { secureStorage.getAccessToken() },
             isDebug = BuildConfig.DEBUG
         )
+    }
+
+    override val apiService: ApiService by lazy {
         ApiClient.createApiService(okHttpClient = okHttpClient)
     }
 
@@ -84,6 +99,21 @@ class DefaultAppContainer(private val context: Context) : AppContainer {
     override val taskRepository: TaskRepository by lazy {
         TaskRepositoryImpl(
             workOrderDao = workOrderDao
+        )
+    }
+
+    private val assistantRemoteDataSource: AssistantRemoteDataSource by lazy {
+        ConfigurableAssistantRemoteDataSource(
+            okHttpClient = okHttpClient,
+            tokenProvider = { secureStorage.getAccessToken() }
+        )
+    }
+
+    override val assistantRepository: AssistantRepository by lazy {
+        AssistantRepositoryImpl(
+            chatHistoryDao = chatHistoryDao,
+            remoteDataSource = assistantRemoteDataSource,
+            connectivityObserver = connectivityObserver
         )
     }
 }
