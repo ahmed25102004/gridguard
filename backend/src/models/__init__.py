@@ -9,6 +9,7 @@ from .substation import Feeder, Substation
 from .telemetry import TelemetryAlert, TelemetryReading
 from .token_blacklist import TokenBlacklist
 from .user import User
+from .vulnerability_finding import VulnerabilityFinding
 from .work_order import WorkOrder, WorkOrderPriority, WorkOrderStatus
 
 __all__ = [
@@ -32,4 +33,5 @@ __all__ = [
     "QALog",
     "TelemetryReading",
     "TelemetryAlert",
+    "VulnerabilityFinding",
 ]
