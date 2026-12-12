@@ -1,0 +1,316 @@
+{
+  "version": "1.0.0",
+  "description": "Deterministic rule catalog for the Smart Grid vulnerability evidence classifier (Sprint 5). Rules are evaluated by ascending priority; the first matching rule wins.",
+  "classifications": ["confirmed", "unverified", "false_positive", "resolved"],
+  "severity_order": ["info", "low", "medium", "high", "critical"],
+  "default_classification": "unverified",
+  "default_rule_id": "DEFAULT-001",
+  "safety_guard": {
+    "rule_id": "SAFETY-001",
+    "description": "A genuine High or Critical finding must never be suppressed.",
+    "protected_severities": ["high", "critical"],
+    "blocked_classification": "false_positive",
+    "downgrade_to": "unverified",
+    "explanation": "A rule matched as false_positive but the severity is High or Critical, so the finding is kept as unverified for human review instead of being suppressed."
+  },
+  "fields": {
+    "tool": "zap | bandit | trivy",
+    "category": "xss | sqli | path_traversal | command_injection | info_disclosure | hardcoded_secret | dependency | other",
+    "severity": "info | low | medium | high | critical (lowercase)",
+    "http_status": "HTTP status code of the scanner response (ZAP)",
+    "content_type": "Content-Type header of the response (ZAP)",
+    "response_body": "Response body text (ZAP)",
+    "reflected_token_found": "true if the attack token appears in the response (ZAP)",
+    "reflection_html_encoded": "true if the reflected token is HTML-encoded (ZAP)",
+    "sql_error_signature_found": "true if a database error text appears in the response (ZAP)",
+    "stack_trace_present": "true if a stack trace appears in the response (ZAP)",
+    "test_id": "Bandit test id such as B101",
+    "confidence": "low | medium | high (Bandit)",
+    "is_test_file": "true if the file path is inside a tests folder (Bandit)",
+    "nosec_annotated": "true if the line has a nosec comment (Bandit)",
+    "fixed_version": "Package version that fixes the CVE (Trivy)",
+    "dependency_scope": "runtime | dev (Trivy)",
+    "vex_status": "not_affected | affected | fixed | under_investigation (Trivy)",
+    "rescan_performed": "true if the target was scanned again after the fix",
+    "rescan_detected": "true if the finding appeared again in the rescan"
+  },
+  "operators": ["eq", "ne", "in", "not_in", "contains", "regex", "is_true", "is_false", "gte", "lte", "exists", "not_exists"],
+  "tool_category_map": {
+    "zap": {
+      "40012": "xss",
+      "40014": "xss",
+      "40018": "sqli",
+      "6": "path_traversal",
+      "90022": "info_disclosure"
+    },
+    "bandit": {
+      "B608": "sqli",
+      "B602": "command_injection",
+      "B605": "command_injection",
+      "B105": "hardcoded_secret",
+      "B106": "hardcoded_secret",
+      "B107": "hardcoded_secret"
+    },
+    "trivy": {
+      "default": "dependency"
+    }
+  },
+  "rules": [
+    {
+      "id": "RES-001",
+      "tool": "any",
+      "priority": 10,
+      "classification": "resolved",
+      "title": "Fix verified by rescan",
+      "explanation": "The target was scanned again after the fix and the finding was not detected anymore, so it is resolved.",
+      "conditions": {
+        "all": [
+          {"field": "rescan_performed", "op": "is_true"},
+          {"field": "rescan_detected", "op": "is_false"}
+        ]
+      }
+    },
+    {
+      "id": "RES-002",
+      "tool": "trivy",
+      "priority": 11,
+      "classification": "resolved",
+      "title": "Vulnerability marked fixed by VEX statement",
+      "explanation": "The Trivy VEX status says this vulnerability is fixed in the installed package.",
+      "conditions": {
+        "all": [
+          {"field": "vex_status", "op": "eq", "value": "fixed"}
+        ]
+      }
+    },
+    {
+      "id": "TRV-UV-001",
+      "tool": "trivy",
+      "priority": 15,
+      "classification": "unverified",
+      "title": "Vendor says not affected but severity is High or Critical",
+      "explanation": "The VEX statement says package {package} is not affected, but the scanner reports a High or Critical vulnerability. The two sources disagree, so a human must review it.",
+      "conditions": {
+        "all": [
+          {"field": "vex_status", "op": "eq", "value": "not_affected"},
+          {"field": "severity", "op": "in", "value": ["high", "critical"]}
+        ]
+      }
+    },
+    {
+      "id": "ZAP-CF-001",
+      "tool": "zap",
+      "priority": 20,
+      "classification": "confirmed",
+      "title": "Reflected XSS in an HTML response",
+      "explanation": "The attack token was reflected without encoding in a 200 HTML response, so the browser can run it. This is a real XSS.",
+      "conditions": {
+        "all": [
+          {"field": "category", "op": "eq", "value": "xss"},
+          {"field": "http_status", "op": "eq", "value": 200},
+          {"field": "content_type", "op": "regex", "value": "text/html"},
+          {"field": "reflected_token_found", "op": "is_true"},
+          {"field": "reflection_html_encoded", "op": "is_false"}
+        ]
+      }
+    },
+    {
+      "id": "ZAP-CF-002",
+      "tool": "zap",
+      "priority": 21,
+      "classification": "confirmed",
+      "title": "SQL injection with database error in response",
+      "explanation": "The response contains a database error message caused by the injected input, which confirms SQL injection.",
+      "conditions": {
+        "all": [
+          {"field": "category", "op": "eq", "value": "sqli"},
+          {"field": "sql_error_signature_found", "op": "is_true"}
+        ]
+      }
+    },
+    {
+      "id": "ZAP-CF-003",
+      "tool": "zap",
+      "priority": 22,
+      "classification": "confirmed",
+      "title": "Path traversal returned a system file",
+      "explanation": "The response body contains the content of an operating system file, which confirms path traversal.",
+      "conditions": {
+        "all": [
+          {"field": "category", "op": "eq", "value": "path_traversal"},
+          {"field": "response_body", "op": "regex", "value": "root:[^:]*:0:0:|\\[boot loader\\]|\\[fonts\\]"}
+        ]
+      }
+    },
+    {
+      "id": "ZAP-CF-004",
+      "tool": "zap",
+      "priority": 23,
+      "classification": "confirmed",
+      "title": "Stack trace leaked in a server error",
+      "explanation": "A server error (status {http_status}) returned a stack trace, which leaks internal code details.",
+      "conditions": {
+        "all": [
+          {"field": "category", "op": "eq", "value": "info_disclosure"},
+          {"field": "stack_trace_present", "op": "is_true"},
+          {"field": "http_status", "op": "gte", "value": 500}
+        ]
+      }
+    },
+    {
+      "id": "BAN-CF-001",
+      "tool": "bandit",
+      "priority": 24,
+      "classification": "confirmed",
+      "title": "High-confidence Bandit issue in production code",
+      "explanation": "Bandit reported this issue with high confidence in {file_path}, and the file is not a test file.",
+      "conditions": {
+        "all": [
+          {"field": "confidence", "op": "eq", "value": "high"},
+          {"field": "severity", "op": "in", "value": ["medium", "high", "critical"]},
+          {"field": "is_test_file", "op": "is_false"}
+        ]
+      }
+    },
+    {
+      "id": "TRV-CF-001",
+      "tool": "trivy",
+      "priority": 25,
+      "classification": "confirmed",
+      "title": "Fixable High or Critical runtime dependency",
+      "explanation": "Package {package} has a High or Critical vulnerability in the runtime image and a fixed version exists ({fixed_version}).",
+      "conditions": {
+        "all": [
+          {"field": "severity", "op": "in", "value": ["high", "critical"]},
+          {"field": "dependency_scope", "op": "eq", "value": "runtime"},
+          {"field": "fixed_version", "op": "exists"}
+        ]
+      }
+    },
+    {
+      "id": "ZAP-FP-001",
+      "tool": "zap",
+      "priority": 30,
+      "classification": "false_positive",
+      "title": "Injection alert on a 404 or 410 response",
+      "explanation": "The server answered with status {http_status} (page not found), so the injected input was never processed. This is scanner noise.",
+      "conditions": {
+        "all": [
+          {"field": "category", "op": "in", "value": ["xss", "sqli", "path_traversal", "command_injection"]},
+          {"field": "http_status", "op": "in", "value": [404, 410]}
+        ]
+      }
+    },
+    {
+      "id": "ZAP-FP-002",
+      "tool": "zap",
+      "priority": 31,
+      "classification": "false_positive",
+      "title": "Inert string reflection in a non-HTML response",
+      "explanation": "The token is reflected only inside a {content_type} response. Browsers do not run scripts from this content type, so it is not XSS.",
+      "conditions": {
+        "all": [
+          {"field": "category", "op": "eq", "value": "xss"},
+          {"field": "reflected_token_found", "op": "is_true"},
+          {"field": "content_type", "op": "regex", "value": "^(application/json|text/plain|application/xml|text/xml|application/octet-stream)"}
+        ]
+      }
+    },
+    {
+      "id": "ZAP-FP-003",
+      "tool": "zap",
+      "priority": 32,
+      "classification": "false_positive",
+      "title": "Reflected token is HTML-encoded",
+      "explanation": "The token is reflected but HTML-encoded, so the browser shows it as plain text and does not run it.",
+      "conditions": {
+        "all": [
+          {"field": "category", "op": "eq", "value": "xss"},
+          {"field": "reflected_token_found", "op": "is_true"},
+          {"field": "reflection_html_encoded", "op": "is_true"}
+        ]
+      }
+    },
+    {
+      "id": "ZAP-FP-004",
+      "tool": "zap",
+      "priority": 33,
+      "classification": "false_positive",
+      "title": "XSS alert but the token is not reflected",
+      "explanation": "The attack token does not appear anywhere in the response, so there is no evidence of XSS.",
+      "conditions": {
+        "all": [
+          {"field": "category", "op": "eq", "value": "xss"},
+          {"field": "reflected_token_found", "op": "is_false"}
+        ]
+      }
+    },
+    {
+      "id": "BAN-FP-001",
+      "tool": "bandit",
+      "priority": 34,
+      "classification": "false_positive",
+      "title": "Low-risk Bandit test in a test file",
+      "explanation": "Bandit test {test_id} was raised inside a test file ({file_path}). Test code does not run in production.",
+      "conditions": {
+        "all": [
+          {"field": "is_test_file", "op": "is_true"},
+          {"field": "test_id", "op": "in", "value": ["B101", "B105", "B106", "B311"]},
+          {"field": "severity", "op": "in", "value": ["info", "low", "medium"]}
+        ]
+      }
+    },
+    {
+      "id": "BAN-FP-002",
+      "tool": "bandit",
+      "priority": 35,
+      "classification": "false_positive",
+      "title": "Low-severity issue reviewed with nosec",
+      "explanation": "A developer marked this low-severity line with a nosec comment after review.",
+      "conditions": {
+        "all": [
+          {"field": "nosec_annotated", "op": "is_true"},
+          {"field": "severity", "op": "in", "value": ["info", "low"]}
+        ]
+      }
+    },
+    {
+      "id": "TRV-FP-001",
+      "tool": "trivy",
+      "priority": 36,
+      "classification": "false_positive",
+      "title": "Vendor statement says not affected",
+      "explanation": "The Trivy VEX statement says the product is not affected by this vulnerability.",
+      "conditions": {
+        "all": [
+          {"field": "vex_status", "op": "eq", "value": "not_affected"}
+        ]
+      }
+    },
+    {
+      "id": "TRV-FP-002",
+      "tool": "trivy",
+      "priority": 37,
+      "classification": "false_positive",
+      "title": "Low-risk issue in a development-only package",
+      "explanation": "Package {package} is used only in development and the severity is low or medium, so it does not reach production.",
+      "conditions": {
+        "all": [
+          {"field": "dependency_scope", "op": "eq", "value": "dev"},
+          {"field": "severity", "op": "in", "value": ["info", "low", "medium"]}
+        ]
+      }
+    },
+    {
+      "id": "DEFAULT-001",
+      "tool": "any",
+      "priority": 999,
+      "classification": "unverified",
+      "title": "No rule matched",
+      "explanation": "No deterministic rule matched this finding, so it needs manual review.",
+      "conditions": {
+        "all": []
+      }
+    }
+  ]
+}
