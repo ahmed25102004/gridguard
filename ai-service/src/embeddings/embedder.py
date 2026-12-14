@@ -112,13 +112,15 @@ class GeminiEmbedder(BaseEmbedder):
         self._last_request_ts = 0.0
 
         try:
-            import google.generativeai as genai
-            genai.configure(api_key=self.api_key)
-            self._client = genai
+            from google import genai
+            from google.genai import types
+
+            self._genai_types = types
+            self._client = genai.Client(api_key=self.api_key)
         except ImportError:
             raise ImportError(
-                "google-generativeai package is required for Gemini embeddings. "
-                "Install it using: pip install google-generativeai"
+                "google-genai package is required for Gemini embeddings. "
+                "Install it using: pip install google-genai"
             )
 
     def _throttle(self, n_items: int) -> None:
@@ -137,17 +139,17 @@ class GeminiEmbedder(BaseEmbedder):
         for attempt in range(self.max_retries + 1):
             self._throttle(len(batch))
             try:
-                response = self._client.embed_content(
+                response = self._client.models.embed_content(
                     model=self.model_name,
-                    content=batch,
-                    task_type=task_type,
+                    contents=batch,
+                    config=self._genai_types.EmbedContentConfig(task_type=task_type),
                 )
-                embs = response.get("embedding", [])
                 results: List[List[float]] = []
-                for e in embs:
-                    if isinstance(e, dict) and "values" in e:
-                        e = e["values"]
-                    results.append(e)
+                for item in getattr(response, "embeddings", None) or []:
+                    vals = getattr(item, "values", None)
+                    if vals is None and isinstance(item, dict):
+                        vals = item.get("values")
+                    results.append(list(vals or []))
                 return results
             except Exception as exc:  # noqa: BLE001 - retry on quota, re-raise otherwise
                 last_exc = exc

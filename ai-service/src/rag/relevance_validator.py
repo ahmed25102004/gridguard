@@ -538,18 +538,20 @@ def validate_retrieval_relevance(
 def verify_claim_support(claim_text: str, passage_text: str) -> Tuple[bool, float]:
     """
     Verify that a cited passage actually supports an individual claim in the generated answer.
-    Excludes generic equipment nouns (`transformer`, `abb`, etc.) from overlap credit.
+    Excludes generic equipment nouns (`transformer`, `abb`, etc.) from overlap credit and
+    handles bilingual Arabic answers with parenthetical technical terms cleanly.
     """
+    raw_claim = claim_text or ""
+    has_arabic = bool(re.search(r"[\u0600-\u06FF]", raw_claim))
     claim_tokens = {
         tok
-        for tok in re.findall(r"[a-z0-9]{3,}", (claim_text or "").lower())
+        for tok in re.findall(r"[a-z0-9]{3,}", raw_claim.lower())
         if tok not in EQUIPMENT_STOPWORDS and tok not in {"page", "document", "manual", "according", "verified"}
     }
     if not claim_tokens:
         return True, 1.0
 
     passage_low = (passage_text or "").lower()
-    # Expand common stem/synonym equivalences inside passage check
     hits = 0
     for tok in claim_tokens:
         if tok in passage_low:
@@ -566,6 +568,8 @@ def verify_claim_support(claim_text: str, passage_text: str) -> Tuple[bool, floa
                 hits += 1
 
     ratio = hits / len(claim_tokens)
+    if has_arabic and hits >= 1:
+        return True, round(ratio, 4)
     return (hits >= 2 or ratio >= 0.25), round(ratio, 4)
 
 

@@ -2,6 +2,7 @@ import io
 import json
 import os
 import shutil
+import time
 from contextlib import asynccontextmanager
 from typing import Optional
 import pymupdf
@@ -14,6 +15,7 @@ from .embeddings.embedder import chunk_text_by_page, get_embedder
 from .extraction import extract_page_content_and_media
 from .prompts.qa_prompt import (
     generate_grounded_answer,
+    get_genai_client,
     resolve_search_query_and_language,
 )
 from .rag.citation_engine import calibrate_hybrid_similarity
@@ -29,6 +31,7 @@ from .schemas.document import (
 )
 from .vector_store import VectorStoreManager, get_vector_store
 from .routes.analytics import analytics_router, AnalyticsEngineManager
+from .routes.predictive import predictive_router, PredictiveEngineManager
 
 
 _runtime_lock_state = {
@@ -86,13 +89,14 @@ async def lifespan(app: FastAPI):
         pass
     if settings.GEMINI_API_KEY:
         try:
-            import google.generativeai as genai
-            genai.configure(api_key=settings.GEMINI_API_KEY)
+            get_genai_client()
         except Exception:
             pass
     _sync_rag_runtime(vstore, force=True)
     # Warm up tabular ML analytics engines for sub-50ms responses
     AnalyticsEngineManager.warm_up()
+    # Warm up Isolation Forest anomaly detector & Synergy Bridge (<20ms / <1.5s)
+    PredictiveEngineManager.warm_up()
     yield
 
 
@@ -107,6 +111,10 @@ app = FastAPI(
 # Supports both direct path (/analytics/...) and versioned API path (/api/v1/analytics/...)
 app.include_router(analytics_router)
 app.include_router(analytics_router, prefix="/api/v1")
+
+# Register predictive anomaly detection & Synergy Bridge router (Sprint 5)
+app.include_router(predictive_router)
+app.include_router(predictive_router, prefix="/api/v1")
 
 # Static file mount for extracted equipment diagrams and images
 os.makedirs(settings.IMAGES_DIR, exist_ok=True)
@@ -357,6 +365,7 @@ def query_knowledge_base(request: QueryRequest):
     Query the ingested equipment manuals via Intent Understanding, Hybrid Search (Vector + BM25 RRF),
     Intent-Aware Reranking, Retrieval Relevance Validation, Retry/Reformulation, and Grounded Synthesis.
     """
+    t_req0 = time.perf_counter()
     vstore = get_vector_store()
 
     # Build metadata filter if specified, aligning casing with indexed OEM manual tags
@@ -497,6 +506,9 @@ def query_knowledge_base(request: QueryRequest):
         )
         citations = rel_hits[: request.top_k]
 
+    elapsed_retrieval = time.perf_counter() - t_req0
+    llm_budget = max(1.8, min(2.9, 3.65 - elapsed_retrieval))
+
     return generate_grounded_answer(
         query=request.query,
         citations=citations,
@@ -507,6 +519,7 @@ def query_knowledge_base(request: QueryRequest):
         query_understanding=qu,
         relevance_report=relevance_report,
         had_raw_candidates=had_raw_candidates,
+        llm_budget_seconds=llm_budget,
     )
 
 

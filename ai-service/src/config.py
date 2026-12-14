@@ -42,8 +42,8 @@ class Settings(BaseSettings):
     EMBEDDING_PROVIDER: str = "onnx"
     EMBEDDING_MODEL_NAME: str = "models/gemini-embedding-001"
     GEMINI_API_KEY: Optional[str] = None
-    GEMINI_CHAT_MODEL: str = "gemini-3.5-flash-lite"
-    GEMINI_FALLBACK_MODELS: str = "gemini-3.5-flash,gemini-flash-latest"
+    GEMINI_CHAT_MODEL: str = "gemini-3.1-flash-lite"
+    GEMINI_FALLBACK_MODELS: str = "gemini-3.5-flash-lite,gemini-3.5-flash"
     OPENAI_API_KEY: Optional[str] = None
 
     # Remote Embedding Throttling (protects against provider per-minute quota limits,
