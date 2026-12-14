@@ -50,6 +50,9 @@ interface DashboardContextType {
   setActiveWorkOrderTitle: (title: string | null) => void;
   workOrderNoteDraft: { nonce: number; text: string } | null;
   insertNoteIntoWorkOrder: (text: string) => void;
+  focusGisAssetCode: string | null;
+  focusAssetOnGisMap: (assetCode: string) => void;
+  clearFocusGisAsset: () => void;
 }
 
 const DashboardContext = createContext<DashboardContextType | undefined>(undefined);
@@ -93,6 +96,18 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
     nonce: number;
     text: string;
   } | null>(null);
+  const [focusGisAssetCode, setFocusGisAssetCode] = useState<string | null>(null);
+
+  const focusAssetOnGisMap = (assetCode: string) => {
+    const clean = assetCode.trim();
+    if (!clean) return;
+    setFocusGisAssetCode(clean);
+    setActiveTabState("gis");
+  };
+
+  const clearFocusGisAsset = () => {
+    setFocusGisAssetCode(null);
+  };
 
   const setActiveTab = (tab: NavTab) => {
     setActiveTabState(tab);
@@ -260,6 +275,9 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         setActiveWorkOrderTitle,
         workOrderNoteDraft,
         insertNoteIntoWorkOrder,
+        focusGisAssetCode,
+        focusAssetOnGisMap,
+        clearFocusGisAsset,
       }}
     >
       {children}

@@ -62,3 +62,49 @@ body {
 .animate-pulse-subtle {
   animation: pulse-subtle 2.5s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
+
+/* Interactive GIS Leaflet Map markers, pulsing live alerts & safe z-index layering */
+@keyframes gis-alert-ping {
+  0% {
+    transform: translate(-50%, -50%) scale(0.75);
+    opacity: 0.9;
+  }
+  75%, 100% {
+    transform: translate(-50%, -50%) scale(2.2);
+    opacity: 0;
+  }
+}
+
+.gis-alert-halo {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  pointer-events: none;
+  animation: gis-alert-ping 1.6s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.gridguard-leaflet-root .leaflet-pane {
+  z-index: 10 !important;
+}
+
+.gridguard-leaflet-root .leaflet-top,
+.gridguard-leaflet-root .leaflet-bottom {
+  z-index: 15 !important;
+}
+
+.gridguard-leaflet-root .leaflet-tooltip {
+  background: rgba(11, 17, 23, 0.94);
+  color: #F8FAFC;
+  border: 1px solid rgba(100, 181, 246, 0.45);
+  border-radius: 10px;
+  padding: 6px 10px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  font-size: 11px;
+}
+
+.gridguard-leaflet-root .leaflet-tooltip-top:before {
+  border-top-color: rgba(11, 17, 23, 0.94);
+}
