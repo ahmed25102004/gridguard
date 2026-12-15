@@ -16,6 +16,13 @@ import com.smartgrid.technician.core.security.KeystoreSecureStorage
 import com.smartgrid.technician.core.security.SecureStorage
 import com.smartgrid.technician.features.assets.data.AssetRepository
 import com.smartgrid.technician.features.assets.data.AssetRepositoryImpl
+import com.smartgrid.technician.features.alerts.data.AlertDao
+import com.smartgrid.technician.features.alerts.data.AlertRepository
+import com.smartgrid.technician.features.alerts.data.AlertRepositoryImpl
+import com.smartgrid.technician.features.alerts.data.AlertService
+import com.smartgrid.technician.features.alerts.data.ConfigurableAlertService
+import com.smartgrid.technician.features.alerts.data.SqlCipherAlertDao
+import com.smartgrid.technician.features.alerts.notifications.LocalNotificationManager
 import com.smartgrid.technician.features.assistant.repository.AssistantRemoteDataSource
 import com.smartgrid.technician.features.assistant.repository.AssistantRepository
 import com.smartgrid.technician.features.assistant.repository.AssistantRepositoryImpl
@@ -24,6 +31,8 @@ import com.smartgrid.technician.features.auth.AuthRepository
 import com.smartgrid.technician.features.auth.AuthRepositoryImpl
 import com.smartgrid.technician.features.tasks.data.TaskRepository
 import com.smartgrid.technician.features.tasks.data.TaskRepositoryImpl
+import com.smartgrid.technician.features.workorders.data.WorkOrderRepository
+import com.smartgrid.technician.features.workorders.data.WorkOrderRepositoryImpl
 
 /**
  * Dependency container providing core and feature singletons for the application.
@@ -33,12 +42,16 @@ interface AppContainer {
     val localDb: LocalDb
     val workOrderDao: WorkOrderDao
     val chatHistoryDao: ChatHistoryDao
+    val alertDao: AlertDao
+    val localNotificationManager: LocalNotificationManager
     val connectivityObserver: ConnectivityObserver
     val apiService: ApiService
     val authRepository: AuthRepository
     val assetRepository: AssetRepository
     val taskRepository: TaskRepository
     val assistantRepository: AssistantRepository
+    val alertRepository: AlertRepository
+    val workOrderRepository: WorkOrderRepository
 }
 
 class DefaultAppContainer(private val context: Context) : AppContainer {
@@ -63,6 +76,14 @@ class DefaultAppContainer(private val context: Context) : AppContainer {
 
     override val chatHistoryDao: ChatHistoryDao by lazy {
         SqlCipherChatHistoryDao(localDb as SqlCipherLocalDb)
+    }
+
+    override val alertDao: AlertDao by lazy {
+        SqlCipherAlertDao(localDb as SqlCipherLocalDb)
+    }
+
+    override val localNotificationManager: LocalNotificationManager by lazy {
+        LocalNotificationManager(context)
     }
 
     override val connectivityObserver: ConnectivityObserver by lazy {
@@ -114,6 +135,25 @@ class DefaultAppContainer(private val context: Context) : AppContainer {
             chatHistoryDao = chatHistoryDao,
             remoteDataSource = assistantRemoteDataSource,
             connectivityObserver = connectivityObserver
+        )
+    }
+
+    private val alertService: AlertService by lazy {
+        ConfigurableAlertService()
+    }
+
+    override val alertRepository: AlertRepository by lazy {
+        AlertRepositoryImpl(
+            alertDao = alertDao,
+            chatHistoryDao = chatHistoryDao,
+            alertService = alertService
+        )
+    }
+
+    override val workOrderRepository: WorkOrderRepository by lazy {
+        WorkOrderRepositoryImpl(
+            workOrderDao = workOrderDao,
+            alertRepository = alertRepository
         )
     }
 }

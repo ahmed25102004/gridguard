@@ -1,11 +1,17 @@
 package com.smartgrid.technician
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -55,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -68,12 +75,19 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.smartgrid.technician.features.alerts.notifications.LocalNotificationManager
+import com.smartgrid.technician.features.alerts.ui.AlertBanner
+import com.smartgrid.technician.features.alerts.ui.AlertDetailSheet
+import com.smartgrid.technician.features.alerts.ui.AlertUiState
+import com.smartgrid.technician.features.alerts.ui.AlertViewModel
 import com.smartgrid.technician.features.assets.ui.AssetDetailScreen
 import com.smartgrid.technician.features.assets.ui.AssetDetailViewModel
 import com.smartgrid.technician.features.assets.ui.AssetListScreen
 import com.smartgrid.technician.features.assets.ui.AssetListViewModel
 import com.smartgrid.technician.features.assistant.presentation.AiChatScreen
 import com.smartgrid.technician.features.assistant.viewmodel.AiChatViewModel
+import com.smartgrid.technician.features.workorders.ui.QuickWorkOrderDialog
+import com.smartgrid.technician.features.workorders.ui.WorkOrderViewModel
 import com.smartgrid.technician.features.auth.AuthState
 import com.smartgrid.technician.features.auth.AuthViewModel
 import com.smartgrid.technician.features.auth.LoginScreen
@@ -179,9 +193,63 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val alertViewModel: AlertViewModel by viewModels {
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                val app = application as SmartGridApplication
+                return AlertViewModel(
+                    alertRepository = app.container.alertRepository,
+                    connectivityObserver = app.container.connectivityObserver
+                ) as T
+            }
+        }
+    }
+
+    private val workOrderViewModel: WorkOrderViewModel by viewModels {
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                val app = application as SmartGridApplication
+                return WorkOrderViewModel(
+                    workOrderRepository = app.container.workOrderRepository
+                ) as T
+            }
+        }
+    }
+
+    private val pendingDeepLinkAlertId = mutableStateOf<String?>(null)
+
+    private val requestNotificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* Permission result handled gracefully by LocalNotificationManager */ }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(LocalNotificationManager.EXTRA_ALERT_ID)?.let { alertId ->
+            pendingDeepLinkAlertId.value = alertId
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                requestNotificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
+        intent?.getStringExtra(LocalNotificationManager.EXTRA_ALERT_ID)?.let { alertId ->
+            pendingDeepLinkAlertId.value = alertId
+        }
+
         setContent {
             SmartGridTheme {
                 val uiState by authViewModel.uiState.collectAsStateWithLifecycle()
@@ -197,10 +265,21 @@ class MainActivity : ComponentActivity() {
                     ) { isAuthenticated ->
                         if (isAuthenticated && uiState.authState is AuthState.Authenticated) {
                             val authenticatedState = uiState.authState as AuthState.Authenticated
+                            val alertUiState by alertViewModel.uiState.collectAsStateWithLifecycle()
 
                             var currentDestination by rememberSaveable { mutableStateOf("dashboard") }
                             var activeAssetId by rememberSaveable { mutableStateOf<String?>(null) }
                             var activeWorkOrderId by rememberSaveable { mutableStateOf<String?>(null) }
+
+                            // Deep-link from Android Alert Notification tap
+                            val deepLinkId = pendingDeepLinkAlertId.value
+                            LaunchedEffect(deepLinkId) {
+                                if (!deepLinkId.isNullOrBlank()) {
+                                    currentDestination = "dashboard"
+                                    alertViewModel.openAlertDetails(deepLinkId)
+                                    pendingDeepLinkAlertId.value = null
+                                }
+                            }
 
                             when (currentDestination) {
                                 "assets" -> {
@@ -272,6 +351,14 @@ class MainActivity : ComponentActivity() {
                                     TechnicianWorkspaceScreen(
                                         session = authenticatedState.session,
                                         isOffline = authenticatedState.isOffline,
+                                        alertUiState = alertUiState,
+                                        onOpenAlertDetails = { alert ->
+                                            alertViewModel.openAlertDetails(alert)
+                                        },
+                                        onQuickCreateWorkOrder = { alert ->
+                                            workOrderViewModel.openForAlert(alert)
+                                        },
+                                        onRetryAlerts = { alertViewModel.refreshAlerts() },
                                         onNavigateToAssets = { currentDestination = "assets" },
                                         onNavigateToTasks = {
                                             taskListViewModel.loadTasks()
@@ -285,6 +372,28 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                             }
+
+                            // Alert Detail Sheet (opened from Banner or Notification tap)
+                            alertUiState.selectedAlert?.let { selected ->
+                                AlertDetailSheet(
+                                    alert = selected,
+                                    cachedManualExcerpt = alertUiState.cachedManualExcerpt,
+                                    onQuickCreateWorkOrder = { alert ->
+                                        workOrderViewModel.openForAlert(alert)
+                                    },
+                                    onDismiss = { alertViewModel.closeAlertDetails() }
+                                )
+                            }
+
+                            // Quick-Create Emergency Work Order Dialog
+                            QuickWorkOrderDialog(
+                                viewModel = workOrderViewModel,
+                                technicianId = authenticatedState.session.userId,
+                                onWorkOrderCreated = {
+                                    taskListViewModel.loadTasks()
+                                    alertViewModel.refreshAlerts()
+                                }
+                            )
                         } else {
                             LoginScreen(viewModel = authViewModel)
                         }
@@ -300,6 +409,10 @@ class MainActivity : ComponentActivity() {
 fun TechnicianWorkspaceScreen(
     session: UserSession,
     isOffline: Boolean,
+    alertUiState: AlertUiState,
+    onOpenAlertDetails: (com.smartgrid.technician.features.alerts.data.AlertEntity) -> Unit,
+    onQuickCreateWorkOrder: (com.smartgrid.technician.features.alerts.data.AlertEntity) -> Unit,
+    onRetryAlerts: () -> Unit,
     onNavigateToAssets: () -> Unit,
     onNavigateToTasks: () -> Unit,
     onNavigateToAssistant: () -> Unit,
@@ -343,6 +456,14 @@ fun TechnicianWorkspaceScreen(
                 .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // ── EMERGENCY / ROUTINE ANOMALY ALERT BANNER (SPRINT 5) ─────
+            AlertBanner(
+                uiState = alertUiState,
+                onOpenDetails = onOpenAlertDetails,
+                onQuickCreateWorkOrder = onQuickCreateWorkOrder,
+                onRetry = onRetryAlerts
+            )
+
             // ── PROFILE CARD (Matches Reference Image) ──────────────────
             Card(
                 modifier = Modifier.fillMaxWidth(),
