@@ -32,6 +32,7 @@ class TelemetryReadingIn(BaseModel):
     load_percent: Optional[float] = Field(default=None, ge=0.0, le=500.0)
     frequency_hz: Optional[float] = Field(default=None, ge=0.0, le=100.0)
     power_factor: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    sf6_pressure_bar: Optional[float] = Field(default=None, ge=0.0, le=20.0)
     health_score: Optional[float] = Field(default=None, ge=0.0, le=100.0)
     failure_probability: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     synthetic_fault: Optional[str] = Field(default=None, max_length=80)
@@ -65,6 +66,13 @@ class TelemetryReadingIn(BaseModel):
             "load_percent": ("load_percent", "load", "load_percentage", "Load_Percentage"),
             "frequency_hz": ("frequency_hz", "frequency", "freq_hz", "freq", "Frequency"),
             "power_factor": ("power_factor", "pf", "cos_phi", "Power_Factor"),
+            "sf6_pressure_bar": (
+                "sf6_pressure_bar",
+                "sf6_pressure",
+                "gas_pressure_bar",
+                "sf6_bar",
+                "sf6_gas_pressure",
+            ),
             "health_score": ("health_score", "Health_Score"),
             "failure_probability": ("failure_probability", "Failure_Probability"),
             "timestamp": ("timestamp", "recorded_at", "ts"),
@@ -100,6 +108,7 @@ class TelemetryReadingResponse(BaseModel):
     load_percent: Optional[float] = None
     frequency_hz: Optional[float] = None
     power_factor: Optional[float] = None
+    sf6_pressure_bar: Optional[float] = None
     health_score: Optional[float] = None
     failure_probability: Optional[float] = None
     synthetic_fault: Optional[str] = None

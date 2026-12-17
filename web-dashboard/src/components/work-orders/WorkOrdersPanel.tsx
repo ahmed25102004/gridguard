@@ -830,7 +830,7 @@ export function WorkOrdersPanel({ userRole }: WorkOrdersPanelProps) {
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#123D78] hover:bg-[#1769C2] text-white text-[11px] font-bold transition cursor-pointer shrink-0"
                   >
                     <Sparkles className="w-3 h-3 text-[#93C5FD]" />
-                    <span>Consult AI Copilot</span>
+                    <span>Consult AI Assistant</span>
                   </button>
                 </div>
                 <p className="text-[#14243A] leading-relaxed">

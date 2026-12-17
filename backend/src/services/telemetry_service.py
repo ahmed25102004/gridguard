@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from ..models.asset import Asset
 from ..models.telemetry import TelemetryAlert, TelemetryReading
 from ..models.work_order import WorkOrder
+from .alert_engine import default_alert_engine
 from ..schemas.telemetry import (
     TelemetryAlertResponse,
     TelemetryIngestResponse,
@@ -295,6 +296,7 @@ class TelemetryService:
                 load_percent=item.load_percent,
                 frequency_hz=item.frequency_hz,
                 power_factor=item.power_factor,
+                sf6_pressure_bar=item.sf6_pressure_bar,
                 health_score=item.health_score,
                 failure_probability=item.failure_probability,
                 synthetic_fault=item.synthetic_fault,
@@ -322,6 +324,32 @@ class TelemetryService:
         for r_dto in reading_dtos:
             matching_alerts = [a for a in alert_dtos if a.reading_id == r_dto.id]
             broadcaster.publish_reading(r_dto, matching_alerts)
+
+        # Forward to Sprint 5 real-time threshold AlertEngine (WebSocket + Redis Pub/Sub fan-out)
+        try:
+            default_alert_engine.evaluate_batch(
+                [
+                    {
+                        "asset_id": r.asset_code,
+                        "asset_pk": r.asset_pk,
+                        "asset_type": r.asset_type,
+                        "substation_id": r.substation_id,
+                        "reading_id": r.id,
+                        "temperature_c": r.temperature_c,
+                        "load_percent": r.load_percent,
+                        "sf6_pressure_bar": r.sf6_pressure_bar,
+                        "voltage_rms": r.voltage_rms,
+                        "frequency_hz": r.frequency_hz,
+                        "health_score": r.health_score,
+                    }
+                    for r in saved_readings
+                ],
+                db=db,
+                commit=True,
+                dispatch=True,
+            )
+        except Exception as exc:
+            logger.warning("AlertEngine real-time evaluation skipped: %s", exc)
 
         return TelemetryIngestResponse(
             ingested_count=len(reading_dtos),

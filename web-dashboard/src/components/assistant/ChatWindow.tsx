@@ -311,10 +311,10 @@ export function ChatWindow({
   }, [messages, loading, historyOpen]);
 
   const activeSessionTitle = useMemo(() => {
-    if (!activeSessionId) return "GridGuard AI Copilot";
+    if (!activeSessionId) return "GridGuard AI Assistant";
     return (
       sessions.find((s) => s.id === activeSessionId)?.title ??
-      "GridGuard AI Copilot"
+      "GridGuard AI Assistant"
     );
   }, [activeSessionId, sessions]);
 

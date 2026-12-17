@@ -163,7 +163,7 @@ describe("Sprint 4 AI Maintenance Assistant Frontend Components", () => {
     fireEvent.click(openBtn);
 
     expect(drawer.className).toContain("translate-x-0");
-    expect(screen.getByText("GridGuard AI Copilot")).toBeInTheDocument();
+    expect(screen.getByText("GridGuard AI Assistant")).toBeInTheDocument();
 
     const closeBtn = screen.getByLabelText("Close AI Assistant");
     fireEvent.click(closeBtn);

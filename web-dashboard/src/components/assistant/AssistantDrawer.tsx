@@ -36,7 +36,7 @@ export function AssistantDrawer() {
           className="md:hidden fixed bottom-5 right-5 z-40 flex items-center gap-2 px-4 py-3 rounded-2xl bg-[#14171F] hover:bg-[#1C202B] border border-[#2A303C] text-white text-xs font-semibold shadow-xl transition cursor-pointer"
         >
           <Sparkles className="w-4 h-4 text-[#93C5FD]" />
-          <span>AI Copilot</span>
+          <span>AI Assistant</span>
         </button>
       )}
 
