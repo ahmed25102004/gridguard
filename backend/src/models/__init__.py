@@ -7,6 +7,13 @@ from .location import Location
 from .qa_log import QALog
 from .role import Permission, Role, role_permissions
 from .substation import Feeder, Substation
+from .sync_log import (
+    ConflictStrategy,
+    FieldWorkLog,
+    SyncDirection,
+    SyncLog,
+    SyncMutationLedger,
+)
 from .telemetry import TelemetryAlert, TelemetryReading
 from .token_blacklist import TokenBlacklist
 from .user import User
@@ -41,4 +48,9 @@ __all__ = [
     "AlertSeverity",
     "AlertStatus",
     "VulnerabilityFinding",
+    "ConflictStrategy",
+    "SyncDirection",
+    "SyncLog",
+    "SyncMutationLedger",
+    "FieldWorkLog",
 ]

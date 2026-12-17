@@ -457,7 +457,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
               {visibleItems
                 .filter((i) => i.group === "operations")
                 .map((item) => {
-                  const isActive = activeTab === item.id;
+                  const isActive = pathname !== "/map" && activeTab === item.id;
                   return (
                     <button
                       key={item.id}
@@ -482,6 +482,27 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                     </button>
                   );
                 })}
+              <Link
+                href="/map"
+                className={`w-full flex items-center gap-2.5 p-2.5 rounded-2xl border transition text-left ${
+                  pathname === "/map"
+                    ? "bg-[#E8F1FB] border-[#1769C2] text-[#123D78] shadow-sm"
+                    : "bg-white border-[#DCE3EC] text-[#14243A] hover:border-[#1769C2]/50 hover:bg-[#F8FAFC]"
+                }`}
+              >
+                <div
+                  className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                    pathname === "/map"
+                      ? "bg-[#123D78] text-white"
+                      : "bg-[#F3F6FA] text-[#1769C2]"
+                  }`}
+                >
+                  <MapPin className="w-4 h-4" />
+                </div>
+                <span className="text-xs font-bold truncate">
+                  Territory GIS Map
+                </span>
+              </Link>
             </div>
 
             <div className="space-y-1.5">

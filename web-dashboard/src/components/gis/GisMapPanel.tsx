@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import {
   Activity,
   AlertTriangle,
@@ -666,6 +667,13 @@ export function GisMapPanel({
               />
               {wsConnected ? "Live Alerts WS" : "Alerts Synced"}
             </span>
+            <Link
+              href="/map"
+              className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-[#EFF6FF] text-[#1565C0] border border-[#BFDBFE] hover:bg-[#1565C0] hover:text-white transition"
+            >
+              <Compass className="w-3 h-3" />
+              <span>Territory Cluster Map (1,000+)</span>
+            </Link>
             {activeAlerts.length > 0 && (
               <button
                 type="button"
