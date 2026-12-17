@@ -2,7 +2,9 @@ package com.smartgrid.technician.core.di
 
 import android.content.Context
 import com.smartgrid.technician.BuildConfig
+import com.smartgrid.technician.core.database.ChatHistoryDao
 import com.smartgrid.technician.core.database.LocalDb
+import com.smartgrid.technician.core.database.SqlCipherChatHistoryDao
 import com.smartgrid.technician.core.database.SqlCipherLocalDb
 import com.smartgrid.technician.core.database.SqlCipherWorkOrderDao
 import com.smartgrid.technician.core.database.WorkOrderDao
@@ -14,10 +16,23 @@ import com.smartgrid.technician.core.security.KeystoreSecureStorage
 import com.smartgrid.technician.core.security.SecureStorage
 import com.smartgrid.technician.features.assets.data.AssetRepository
 import com.smartgrid.technician.features.assets.data.AssetRepositoryImpl
+import com.smartgrid.technician.features.alerts.data.AlertDao
+import com.smartgrid.technician.features.alerts.data.AlertRepository
+import com.smartgrid.technician.features.alerts.data.AlertRepositoryImpl
+import com.smartgrid.technician.features.alerts.data.AlertService
+import com.smartgrid.technician.features.alerts.data.ConfigurableAlertService
+import com.smartgrid.technician.features.alerts.data.SqlCipherAlertDao
+import com.smartgrid.technician.features.alerts.notifications.LocalNotificationManager
+import com.smartgrid.technician.features.assistant.repository.AssistantRemoteDataSource
+import com.smartgrid.technician.features.assistant.repository.AssistantRepository
+import com.smartgrid.technician.features.assistant.repository.AssistantRepositoryImpl
+import com.smartgrid.technician.features.assistant.repository.ConfigurableAssistantRemoteDataSource
 import com.smartgrid.technician.features.auth.AuthRepository
 import com.smartgrid.technician.features.auth.AuthRepositoryImpl
 import com.smartgrid.technician.features.tasks.data.TaskRepository
 import com.smartgrid.technician.features.tasks.data.TaskRepositoryImpl
+import com.smartgrid.technician.features.workorders.data.WorkOrderRepository
+import com.smartgrid.technician.features.workorders.data.WorkOrderRepositoryImpl
 
 /**
  * Dependency container providing core and feature singletons for the application.
@@ -26,11 +41,17 @@ interface AppContainer {
     val secureStorage: SecureStorage
     val localDb: LocalDb
     val workOrderDao: WorkOrderDao
+    val chatHistoryDao: ChatHistoryDao
+    val alertDao: AlertDao
+    val localNotificationManager: LocalNotificationManager
     val connectivityObserver: ConnectivityObserver
     val apiService: ApiService
     val authRepository: AuthRepository
     val assetRepository: AssetRepository
     val taskRepository: TaskRepository
+    val assistantRepository: AssistantRepository
+    val alertRepository: AlertRepository
+    val workOrderRepository: WorkOrderRepository
 }
 
 class DefaultAppContainer(private val context: Context) : AppContainer {
@@ -53,15 +74,30 @@ class DefaultAppContainer(private val context: Context) : AppContainer {
         SqlCipherWorkOrderDao(localDb as SqlCipherLocalDb)
     }
 
+    override val chatHistoryDao: ChatHistoryDao by lazy {
+        SqlCipherChatHistoryDao(localDb as SqlCipherLocalDb)
+    }
+
+    override val alertDao: AlertDao by lazy {
+        SqlCipherAlertDao(localDb as SqlCipherLocalDb)
+    }
+
+    override val localNotificationManager: LocalNotificationManager by lazy {
+        LocalNotificationManager(context)
+    }
+
     override val connectivityObserver: ConnectivityObserver by lazy {
         NetworkConnectivityObserver(context)
     }
 
-    override val apiService: ApiService by lazy {
-        val okHttpClient = ApiClient.createOkHttpClient(
+    private val okHttpClient by lazy {
+        ApiClient.createOkHttpClient(
             tokenProvider = { secureStorage.getAccessToken() },
             isDebug = BuildConfig.DEBUG
         )
+    }
+
+    override val apiService: ApiService by lazy {
         ApiClient.createApiService(okHttpClient = okHttpClient)
     }
 
@@ -84,6 +120,40 @@ class DefaultAppContainer(private val context: Context) : AppContainer {
     override val taskRepository: TaskRepository by lazy {
         TaskRepositoryImpl(
             workOrderDao = workOrderDao
+        )
+    }
+
+    private val assistantRemoteDataSource: AssistantRemoteDataSource by lazy {
+        ConfigurableAssistantRemoteDataSource(
+            okHttpClient = okHttpClient,
+            tokenProvider = { secureStorage.getAccessToken() }
+        )
+    }
+
+    override val assistantRepository: AssistantRepository by lazy {
+        AssistantRepositoryImpl(
+            chatHistoryDao = chatHistoryDao,
+            remoteDataSource = assistantRemoteDataSource,
+            connectivityObserver = connectivityObserver
+        )
+    }
+
+    private val alertService: AlertService by lazy {
+        ConfigurableAlertService()
+    }
+
+    override val alertRepository: AlertRepository by lazy {
+        AlertRepositoryImpl(
+            alertDao = alertDao,
+            chatHistoryDao = chatHistoryDao,
+            alertService = alertService
+        )
+    }
+
+    override val workOrderRepository: WorkOrderRepository by lazy {
+        WorkOrderRepositoryImpl(
+            workOrderDao = workOrderDao,
+            alertRepository = alertRepository
         )
     }
 }

@@ -1,11 +1,16 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useDashboard, NavTab, getLiveAlertKey } from "./DashboardContext";
-import { AssistantDrawer } from "../assistant/AssistantDrawer";
 import { LiveAlertCard, LiveAlertToastStack } from "../telemetry/LiveAlertToastBanner";
+
+const AssistantDrawer = dynamic(
+  () => import("../assistant/AssistantDrawer").then((mod) => mod.AssistantDrawer),
+  { ssr: false }
+);
 import { LiveAlertPayload } from "../../lib/api/telemetry";
 import { AuthUser, getCurrentUser, logout } from "../../lib/api/auth";
 import { getAccessToken } from "../../lib/api/client";

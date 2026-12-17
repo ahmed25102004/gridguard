@@ -20,6 +20,18 @@ except ImportError:
     load_model_artifacts = None
     DEFAULT_ARTIFACTS_DIR = None
 
+from .anomaly_detector import (
+    ANOMALY_FEATURES,
+    AnomalyDetectionResult,
+    AnomalyType,
+    CalibrationReport,
+    DEFAULT_MODEL_ARTIFACT_PATH,
+    IsolationForestAnomalyDetector,
+    TelemetryPoint,
+    generate_normal_telemetry,
+    generate_synthetic_fault_dataset,
+    get_anomaly_detector,
+)
 from .mttr_calculator import (
     MTTRCalculator,
     DescriptiveStats,
@@ -83,4 +95,14 @@ __all__ = [
     "DEFAULT_DURATION_COL",
     "DEFAULT_BASELINE_WEATHER",
     "UNKNOWN_CATEGORY",
+    "ANOMALY_FEATURES",
+    "AnomalyDetectionResult",
+    "AnomalyType",
+    "CalibrationReport",
+    "DEFAULT_MODEL_ARTIFACT_PATH",
+    "IsolationForestAnomalyDetector",
+    "TelemetryPoint",
+    "generate_normal_telemetry",
+    "generate_synthetic_fault_dataset",
+    "get_anomaly_detector",
 ]

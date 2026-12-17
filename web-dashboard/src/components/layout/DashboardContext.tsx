@@ -64,6 +64,9 @@ interface DashboardContextType {
   acknowledgeLiveAlertItem: (alert: LiveAlertPayload) => Promise<void>;
   dismissToastAlert: (alertKey: string) => void;
   refreshLiveAlerts: () => Promise<void>;
+  focusGisAssetCode: string | null;
+  focusAssetOnGisMap: (assetCode: string) => void;
+  clearFocusGisAsset: () => void;
 }
 
 export function getLiveAlertKey(alert: LiveAlertPayload): string {
@@ -119,6 +122,18 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
   const [wsConnected, setWsConnected] = useState(false);
   const [liveAlerts, setLiveAlerts] = useState<LiveAlertPayload[]>([]);
   const [toastAlerts, setToastAlerts] = useState<LiveAlertPayload[]>([]);
+  const [focusGisAssetCode, setFocusGisAssetCode] = useState<string | null>(null);
+
+  const focusAssetOnGisMap = (assetCode: string) => {
+    const clean = assetCode.trim();
+    if (!clean) return;
+    setFocusGisAssetCode(clean);
+    setActiveTabState("gis");
+  };
+
+  const clearFocusGisAsset = () => {
+    setFocusGisAssetCode(null);
+  };
 
   const refreshLiveAlerts = useCallback(async () => {
     if (typeof window === "undefined" || !getAccessToken()) return;
@@ -392,6 +407,9 @@ export function DashboardProvider({ children }: { children: React.ReactNode }) {
         acknowledgeLiveAlertItem,
         dismissToastAlert,
         refreshLiveAlerts,
+        focusGisAssetCode,
+        focusAssetOnGisMap,
+        clearFocusGisAsset,
       }}
     >
       {children}
