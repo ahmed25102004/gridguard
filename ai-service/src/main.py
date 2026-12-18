@@ -32,6 +32,7 @@ from .schemas.document import (
 from .vector_store import VectorStoreManager, get_vector_store
 from .routes.analytics import analytics_router, AnalyticsEngineManager
 from .routes.predictive import predictive_router, PredictiveEngineManager
+from .routes.inference import inference_router, InferenceEngineManager
 
 
 _runtime_lock_state = {
@@ -97,6 +98,8 @@ async def lifespan(app: FastAPI):
     AnalyticsEngineManager.warm_up()
     # Warm up Isolation Forest anomaly detector & Synergy Bridge (<20ms / <1.5s)
     PredictiveEngineManager.warm_up()
+    # Warm up ONNX Runtime tabular inference sessions (<10ms single / <500ms per 1000 batch)
+    InferenceEngineManager.warm_up()
     yield
 
 
@@ -115,6 +118,10 @@ app.include_router(analytics_router, prefix="/api/v1")
 # Register predictive anomaly detection & Synergy Bridge router (Sprint 5)
 app.include_router(predictive_router)
 app.include_router(predictive_router, prefix="/api/v1")
+
+# Register low-latency ONNX Tabular ML inference router (Sprint 6)
+app.include_router(inference_router)
+app.include_router(inference_router, prefix="/api/v1")
 
 # Static file mount for extracted equipment diagrams and images
 os.makedirs(settings.IMAGES_DIR, exist_ok=True)
