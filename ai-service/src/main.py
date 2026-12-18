@@ -20,6 +20,7 @@ from .prompts.qa_prompt import (
 )
 from .rag.citation_engine import calibrate_hybrid_similarity
 from .rag.hybrid_search import HybridRetriever
+from .rag.llm_router import get_llm_router
 from .rag.provenance_tracker import ProvenanceTracker
 from .rag.query_understanding import understand_query
 from .rag.relevance_validator import validate_retrieval_relevance
@@ -286,6 +287,7 @@ async def ingest_manual(
     vstore = get_vector_store()
     chunks_stored = vstore.add_chunks(all_chunks)
     _sync_rag_runtime(vstore, force=True)
+    get_llm_router().invalidate_cache()
 
     return IngestResponse(
         status="success",
@@ -376,6 +378,20 @@ def query_knowledge_base(request: QueryRequest):
         filter_dict["manufacturer"] = _normalize_filter_value("manufacturer", request.manufacturer)
     if request.asset_type:
         filter_dict["asset_type"] = _normalize_filter_value("asset_type", request.asset_type)
+
+    # Semantic cache lookup (cosine similarity > 0.96) preserving verbatim verified citations
+    llm_router = get_llm_router()
+    cache_eligible = not (request.previous_query and request.previous_query.strip())
+    if cache_eligible and vstore.count() > 0:
+        cache_hit = llm_router.lookup_cache(
+            request.query,
+            manual_id=filter_dict.get("manual_id"),
+            manufacturer=filter_dict.get("manufacturer"),
+            asset_type=filter_dict.get("asset_type"),
+            language=request.language,
+        )
+        if cache_hit is not None:
+            return QueryResponse.model_validate(cache_hit.response)
 
     qu = understand_query(
         query=request.query,
@@ -509,7 +525,7 @@ def query_knowledge_base(request: QueryRequest):
     elapsed_retrieval = time.perf_counter() - t_req0
     llm_budget = max(1.8, min(2.9, 3.65 - elapsed_retrieval))
 
-    return generate_grounded_answer(
+    response = generate_grounded_answer(
         query=request.query,
         citations=citations,
         similarity_threshold=settings.SIMILARITY_THRESHOLD,
@@ -521,6 +537,54 @@ def query_knowledge_base(request: QueryRequest):
         had_raw_candidates=had_raw_candidates,
         llm_budget_seconds=llm_budget,
     )
+
+    # Cache verified manual answers with verbatim citations & page references
+    if (
+        cache_eligible
+        and response.verification_status == "Verified Manual Answer"
+        and response.citations
+    ):
+        llm_router.store_cache(
+            request.query,
+            response.model_dump(mode="json"),
+            manual_id=filter_dict.get("manual_id"),
+            manufacturer=filter_dict.get("manufacturer"),
+            asset_type=filter_dict.get("asset_type"),
+            language=request.language,
+        )
+
+    return response
+
+
+@app.get(
+    "/rag/observability",
+    summary="RAG Semantic Cache & Multi-Provider LLM Observability Dashboard",
+    tags=["RAG Query"],
+)
+@app.get(
+    "/api/v1/rag/observability",
+    summary="RAG Semantic Cache & Multi-Provider LLM Observability Dashboard (v1)",
+    tags=["RAG Query"],
+)
+def rag_observability_dashboard():
+    """Return provider latency, token usage, circuit breaker states, fallback events, and cache hit rate."""
+    return get_llm_router().get_observability_dashboard()
+
+
+@app.delete(
+    "/rag/cache",
+    summary="Invalidate Semantic Query Cache",
+    tags=["RAG Query"],
+)
+@app.delete(
+    "/api/v1/rag/cache",
+    summary="Invalidate Semantic Query Cache (v1)",
+    tags=["RAG Query"],
+)
+def clear_rag_semantic_cache():
+    """Clear all cached RAG semantic query responses."""
+    removed = get_llm_router().invalidate_cache()
+    return {"status": "cleared", "entries_removed": removed}
 
 
 @app.get(
@@ -558,6 +622,7 @@ def delete_manual_endpoint(manual_id: str):
     vstore = get_vector_store()
     vstore.delete_manual(manual_id)
     _sync_rag_runtime(vstore, force=True)
+    get_llm_router().invalidate_cache()
 
     # Clean up physical catalog PDF file and metadata entry from manuals directory
     if os.path.exists(settings.MANUALS_DIR):
