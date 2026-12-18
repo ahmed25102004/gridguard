@@ -233,8 +233,8 @@ async def ingest_manual(
             text=page_text,
             page_num=page_num,
             manual_id=manual_id.strip(),
-            asset_type=asset_type.strip(),
-            manufacturer=manufacturer.strip(),
+            asset_type=_normalize_filter_value("asset_type", asset_type),
+            manufacturer=_normalize_filter_value("manufacturer", manufacturer),
             document_name=filename,
             chunk_size=settings.CHUNK_SIZE,
             chunk_overlap=settings.CHUNK_OVERLAP,
@@ -436,9 +436,7 @@ def query_knowledge_base(request: QueryRequest):
             filter_dict=effective_filter if effective_filter else None,
             candidate_multiplier=4,
         )
-        if not res.results and "asset_type" in effective_filter and (
-            "manufacturer" in effective_filter or "manual_id" in effective_filter
-        ):
+        if not res.results and "asset_type" in effective_filter:
             relaxed = {k: v for k, v in effective_filter.items() if k != "asset_type"}
             res = retriever.search(
                 query=active_q,
