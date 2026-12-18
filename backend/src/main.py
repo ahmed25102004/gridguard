@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from backend.src.middleware.security_headers import SecurityHeadersMiddleware
 
 from .database import Base, engine
@@ -10,6 +11,7 @@ from .routes.assets import router as assets_router
 from .routes.audit_logs import router as audit_logs_router
 from .routes.auth import router as auth_router
 from .routes.substations import router as substations_router
+from .routes.sync import router as sync_router
 from .routes.telemetry import router as telemetry_router
 from .routes.websockets import router as websockets_router, ws_alert_manager
 from .routes.work_orders import router as work_orders_router
@@ -116,6 +118,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.add_middleware(SecurityHeadersMiddleware)
+# Compress sync delta pulls/pushes and large GIS asset payloads for mobile network resilience
+app.add_middleware(GZipMiddleware, minimum_size=256)
 
 # Configure Cross-Origin Resource Sharing (CORS) for web dashboard & mobile clients
 origins = [
@@ -146,6 +150,8 @@ app.include_router(audit_logs_router)
 app.include_router(ai_assistant_router)
 app.include_router(telemetry_router)
 app.include_router(websockets_router)
+app.include_router(sync_router)
+app.include_router(sync_router, prefix="/api/v1")
 
 
 @app.get("/", tags=["System"])
