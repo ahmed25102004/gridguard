@@ -958,8 +958,11 @@ def generate_grounded_answer(
     final_status = VerificationStatus.VERIFIED_MANUAL_ANSWER
     status_reason = "Verified against relevant OEM equipment manual passages."
 
-    # Primary LLM synthesis via `google-genai`, bounded cleanly within Backend's 4.0s SLA
-    if settings.GEMINI_API_KEY:
+    # Multi-provider LLM synthesis (Gemini -> OpenAI GPT-4o -> Local Ollama Llama 3)
+    from ..rag.llm_router import get_llm_router
+
+    llm_router = get_llm_router()
+    if settings.GEMINI_API_KEY or llm_router.has_configured_provider():
         try:
             from ..rag.citation_engine import CitationVerificationEngine
             from ..rag.provenance_tracker import ProvenanceTracker
@@ -971,11 +974,33 @@ def generate_grounded_answer(
                 qu=qu,
             )
             max_tokens = 480 if (qu.requested_page is not None or qu.requests_table) else 340
-            raw_llm_text = _invoke_genai_text(
-                qa_prompt,
-                max_tokens=max_tokens,
-                budget_seconds=llm_budget_seconds,
-            )
+            raw_llm_text = None
+            if llm_router.has_configured_provider():
+                try:
+                    cit_dicts = [
+                        {
+                            "document_name": c.document_name,
+                            "page_num": c.page_num,
+                            "manual_id": c.manual_id,
+                        }
+                        for c in valid_citations
+                    ]
+                    provider_resp = llm_router.generate(
+                        qa_prompt,
+                        max_tokens=max_tokens,
+                        timeout_seconds=llm_budget_seconds,
+                        citations=cit_dicts,
+                    )
+                    raw_llm_text = provider_resp.text
+                except Exception:
+                    raw_llm_text = None
+
+            if not raw_llm_text and settings.GEMINI_API_KEY:
+                raw_llm_text = _invoke_genai_text(
+                    qa_prompt,
+                    max_tokens=max_tokens,
+                    budget_seconds=llm_budget_seconds,
+                )
 
             if raw_llm_text:
                 if UNGROUNDED_FALLBACK_MESSAGE in raw_llm_text:

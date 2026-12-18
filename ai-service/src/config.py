@@ -45,6 +45,23 @@ class Settings(BaseSettings):
     GEMINI_CHAT_MODEL: str = "gemini-3.1-flash-lite"
     GEMINI_FALLBACK_MODELS: str = "gemini-3.5-flash-lite,gemini-3.5-flash"
     OPENAI_API_KEY: Optional[str] = None
+    OPENAI_CHAT_MODEL: str = "gpt-4o"
+    OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+    OLLAMA_BASE_URL: str = "http://localhost:11434"
+    OLLAMA_MODEL: str = "llama3"
+    OLLAMA_ENABLED: bool = False
+
+    # Redis Semantic Query Cache Settings (Sprint 6)
+    REDIS_URL: str = "redis://localhost:6379/0"
+    RAG_CACHE_ENABLED: bool = True
+    RAG_CACHE_SIMILARITY_THRESHOLD: float = 0.96
+    RAG_CACHE_TTL_SECONDS: int = 3600
+    RAG_CACHE_MAX_ENTRIES: int = 1000
+
+    # Multi-Provider Circuit Breaker Settings (Sprint 6)
+    LLM_CIRCUIT_FAILURE_THRESHOLD: int = 1
+    LLM_CIRCUIT_RECOVERY_TIMEOUT_SEC: float = 30.0
+    LLM_PROVIDER_TIMEOUT_SEC: float = 10.0
 
     # Remote Embedding Throttling (protects against provider per-minute quota limits,
     # e.g. Gemini free-tier embed_content limit of 100 requests/minute).
