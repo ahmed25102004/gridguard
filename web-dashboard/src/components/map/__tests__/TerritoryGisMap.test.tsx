@@ -2,9 +2,8 @@ import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { DashboardProvider } from "../../layout/DashboardContext";
-import TerritoryGisMapPage, {
-  generateTerritoryStressNodes,
-} from "../../../app/map/page";
+import TerritoryGisMapPage from "../../../app/map/page";
+import { generateTerritoryStressNodes } from "../territoryStressNodes";
 import {
   buildAssetPinIcon,
   resolveMapPinTier,
