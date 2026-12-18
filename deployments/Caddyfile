@@ -1,0 +1,45 @@
+# GridGuard Production Reverse Proxy (Caddy v2)
+# Automatic Let's Encrypt HTTPS + HTTP/3 + Native WebSocket (WSS) support
+# Domain: gridpulseintelligence.tech (Hostinger DNS -> Hostinger VPS)
+
+{
+    email {$ACME_EMAIL:admin@gridpulseintelligence.tech}
+}
+
+www.gridpulseintelligence.tech {
+    redir https://gridpulseintelligence.tech{uri} permanent
+}
+
+gridpulseintelligence.tech {
+    encode zstd gzip
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    reverse_proxy web-dashboard:3000
+}
+
+api.gridpulseintelligence.tech {
+    encode zstd gzip
+
+    # Allow large OEM PDF manual uploads (up to 50MB)
+    request_body {
+        max_size 50MB
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    reverse_proxy backend:8000 {
+        flush_interval -1
+    }
+}
