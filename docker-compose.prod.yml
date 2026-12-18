@@ -56,8 +56,11 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:?set POSTGRES_USER}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-gridguard}
       REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379/0
       AI_SERVICE_URL: http://ai-service:8001
+      LOCAL_MANUALS_DIR: /app/manuals
       MQTT_HOST: emqx
       CORS_ORIGINS: ${CORS_ORIGINS:-https://gridpulseintelligence.tech,https://www.gridpulseintelligence.tech}
+    volumes:
+      - ai_manuals_data:/app/manuals:ro
     depends_on:
       postgres:
         condition: service_healthy
