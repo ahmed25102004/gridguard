@@ -43,7 +43,7 @@ import {
   MapAssetNode,
   MapPinTier,
   resolveMapPinTier,
-} from "../../components/map/AssetMarker";
+} from "../../components/map/mapTypes";
 import type { TerritoryTileLayer } from "../../components/map/GisMap";
 import { generateTerritoryStressNodes } from "../../components/map/territoryStressNodes";
 

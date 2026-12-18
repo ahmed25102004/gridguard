@@ -1,5 +1,5 @@
 import type { Asset, AssetType } from "../../lib/api/assets";
-import type { MapAssetNode } from "./AssetMarker";
+import type { MapAssetNode } from "./mapTypes";
 
 const CORRIDOR_HUBS = [
   { name: "Cairo North 220kV", lat: 30.0644, lon: 31.2457, subId: 1 },
