@@ -26,6 +26,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from sqlalchemy import text  # noqa: E402
 from backend.src.database import Base, SessionLocal, engine  # noqa: E402
 from backend.src.models import (  # noqa: E402
     Asset,
@@ -131,6 +132,21 @@ def _is_postgres() -> bool:
     return engine.dialect.name.startswith("postgres")
 
 
+def _sync_postgres_sequences(db) -> None:
+    """Sync PostgreSQL SERIAL sequences after explicit-ID inserts (e.g. Substation id=1,2)."""
+    if not _is_postgres():
+        return
+    for table in ("substations", "feeders", "locations", "assets", "telemetry_readings", "telemetry_alerts", "work_orders"):
+        db.execute(
+            text(
+                f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
+                f"COALESCE((SELECT MAX(id) FROM {table}), 1), "
+                f"(SELECT COUNT(*) > 0 FROM {table}))"
+            )
+        )
+    db.flush()
+
+
 def _get_or_create_location(
     db,
     *,
@@ -163,6 +179,7 @@ def seed_grid_assets() -> None:
 
     try:
         print("--- Starting GridGuard Production Grid Assets Seeding ---")
+        _sync_postgres_sequences(db)
 
         # 1. Resolve demo users for work-order ownership/assignment (auto-seed if missing)
         if db.query(User).count() == 0:
