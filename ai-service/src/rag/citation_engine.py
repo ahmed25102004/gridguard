@@ -204,6 +204,12 @@ def calibrate_hybrid_similarity(
         blended = (0.45 * dense) + (0.35 * max(lex, bm25_norm)) + (0.20 * min(1.0, dense + 0.40 * lex))
     else:
         blended = (0.55 * dense) + (0.25 * max(lex, bm25_norm)) + (0.20 * min(1.0, dense + 0.35 * lex))
+
+    # Exact dotted section-number match (e.g. '3.17', '4.02.05') between query and chunk/metadata
+    sec_nums = re.findall(r"\b\d+\.\d+(?:\.\d+)?\b", query or "")
+    if sec_nums and dense >= 0.38 and any(sn in combined_low for sn in sec_nums):
+        blended = min(1.0, max(blended + 0.16, 0.74))
+
     return round(max(dense, min(1.0, blended)), 4)
 
 

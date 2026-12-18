@@ -485,6 +485,130 @@ class HybridRetriever:
             citations=citations,
         )
 
+    def search_multi_query(
+        self,
+        queries: Sequence[str],
+        top_k: int = 10,
+        filter_dict: Optional[Dict[str, Any]] = None,
+        candidate_multiplier: int = 4,
+    ) -> HybridSearchResponse:
+        """
+        Execute hybrid retrieval across decomposed sub-queries (e.g., one per maintenance
+        frequency group), merging and deduplicating chunks by chunk_id while boosting
+        chunks that satisfy multiple sub-queries.
+        """
+        t0 = time.perf_counter()
+        unique_queries = [q.strip() for q in queries if q and q.strip()]
+        if not unique_queries:
+            return self.search("", top_k=top_k, filter_dict=filter_dict)
+
+        merged: Dict[str, HybridSearchResult] = {}
+        hit_counts: Dict[str, int] = {}
+
+        for sub_q in unique_queries:
+            sub_res = self.search(
+                query=sub_q,
+                top_k=top_k,
+                filter_dict=filter_dict,
+                candidate_multiplier=candidate_multiplier,
+            )
+            for hit in sub_res.results:
+                hit_counts[hit.chunk_id] = hit_counts.get(hit.chunk_id, 0) + 1
+                existing = merged.get(hit.chunk_id)
+                if existing is None:
+                    merged[hit.chunk_id] = hit.model_copy(deep=True)
+                else:
+                    existing.rrf_score = max(existing.rrf_score, hit.rrf_score)
+                    if hit.dense_score is not None:
+                        existing.dense_score = max(float(existing.dense_score or 0.0), float(hit.dense_score))
+                    if hit.bm25_score is not None:
+                        existing.bm25_score = max(float(existing.bm25_score or 0.0), float(hit.bm25_score))
+
+        # Slight multi-query consensus boost so atomic table chunks matching all 7 groups rank #1
+        ranked = sorted(
+            merged.values(),
+            key=lambda h: (
+                h.rrf_score * (1.0 + 0.12 * min(hit_counts.get(h.chunk_id, 1) - 1, 5)),
+                float(h.dense_score or 0.0),
+            ),
+            reverse=True,
+        )
+        top_results = ranked[:top_k]
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+        return HybridSearchResponse(
+            query=unique_queries[0],
+            top_k=top_k,
+            total_indexed_chunks=max(self.vector_store.count(), self.bm25.count()),
+            total_candidates_fused=len(ranked),
+            latency_ms=elapsed_ms,
+            results=top_results,
+            formatted_context=CitationFormatter.format_context(top_results, include_scores=True),
+            citations=CitationFormatter.to_citations(top_results),
+        )
+
+    def expand_neighbor_chunks(
+        self,
+        results: Sequence[HybridSearchResult],
+        *,
+        window: int = 1,
+        include_page_tables: bool = True,
+        max_total: int = 12,
+    ) -> List[HybridSearchResult]:
+        """
+        Expand top retrieved hits by fetching adjacent chunks (chunk_index ± window)
+        and any complete table chunks on the SAME (manual_id, page_num) so split tables
+        or surrounding section context are never lost.
+        """
+        if not results:
+            return []
+
+        corpus = getattr(self.bm25, "_chunks", None) or []
+        if not corpus:
+            return list(results)[:max_total]
+
+        # Index corpus by (manual_id, page_num) for O(1) neighbor lookup
+        by_page: Dict[tuple, List[Dict[str, Any]]] = {}
+        for item in corpus:
+            meta = item.get("metadata") or {}
+            key = (str(meta.get("manual_id") or ""), int(meta.get("page_num") or 0))
+            by_page.setdefault(key, []).append(item)
+
+        expanded: List[HybridSearchResult] = list(results)
+        seen_ids = {h.chunk_id for h in expanded}
+
+        # Expand neighbors for the top 3 anchor hits
+        for anchor in list(results)[:3]:
+            a_meta = anchor.metadata or {}
+            a_key = (str(a_meta.get("manual_id") or ""), int(a_meta.get("page_num") or 0))
+            a_idx = int(a_meta.get("chunk_index", 0))
+            siblings = by_page.get(a_key, [])
+            for sib in siblings:
+                sib_id = str(sib.get("chunk_id") or "")
+                if not sib_id or sib_id in seen_ids:
+                    continue
+                s_meta = dict(sib.get("metadata") or {})
+                s_idx = int(s_meta.get("chunk_index", 0))
+                is_table_sib = bool(s_meta.get("has_table")) or "[TABLE |" in str(sib.get("text") or "")
+                if abs(s_idx - a_idx) <= window or (include_page_tables and is_table_sib):
+                    seen_ids.add(sib_id)
+                    doc_name = str(s_meta.get("document_name") or s_meta.get("filename") or "Manual")
+                    pg = int(s_meta.get("page_num") or 1)
+                    expanded.append(
+                        HybridSearchResult(
+                            chunk_id=sib_id,
+                            text=str(sib.get("text") or ""),
+                            rrf_score=round(anchor.rrf_score * (0.98 if is_table_sib else 0.92), 6),
+                            dense_score=round(float(anchor.dense_score or 0.72) * (0.98 if is_table_sib else 0.94), 4),
+                            bm25_score=anchor.bm25_score,
+                            metadata=s_meta,
+                            citation=f"[{doc_name}, Page {pg}]",
+                        )
+                    )
+                    if len(expanded) >= max_total:
+                        return expanded
+
+        return expanded[:max_total]
+
     @staticmethod
     def rerank_for_intent(
         results: Sequence[HybridSearchResult],
@@ -493,9 +617,11 @@ class HybridRetriever:
     ) -> List[HybridSearchResult]:
         """
         Rerank RRF candidates by combining dual-engine retrieval strength with
-        non-equipment topic & intent alignment, demoting TOC and mismatched sections.
+        non-equipment topic & intent alignment, demoting TOC and mismatched sections,
+        and boosting atomic table chunks & exact requested section headings.
         """
         scored: List[tuple] = []
+        req_sec = (qu.requested_section or "").strip().lower()
         for hit in results:
             ass = validate_chunk_relevance(
                 hit.text,
@@ -511,6 +637,20 @@ class HybridRetriever:
                 + (0.25 * float(hit.dense_score or 0.0))
                 + (0.20 * min(1.0, float(hit.rrf_score) * 30.0))
             )
+            is_table_chunk = bool((hit.metadata or {}).get("has_table")) or "[TABLE |" in hit.text
+            if qu.requests_table and is_table_chunk and not ass.is_toc_or_boilerplate:
+                composite += 0.16
+            if req_sec and not ass.is_toc_or_boilerplate:
+                sec_meta = str((hit.metadata or {}).get("section_title") or "").lower()
+                text_head = hit.text[:260].lower()
+                if (
+                    sec_meta.startswith(f"{req_sec} ")
+                    or f"| {req_sec} " in sec_meta
+                    or f"section: {req_sec} " in text_head
+                    or f"\n{req_sec} " in text_head
+                    or text_head.startswith(f"{req_sec} ")
+                ):
+                    composite += 0.22
             if ass.is_toc_or_boilerplate or ass.is_mismatched_section:
                 composite *= 0.25
             scored.append((1 if ass.is_relevant else 0, round(composite, 6), hit))

@@ -12,7 +12,11 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import settings
 from .embeddings.embedder import chunk_text_by_page, get_embedder
-from .extraction import extract_page_content_and_media
+from .extraction import (
+    extract_document_manufacturer,
+    extract_page_content_and_media,
+    extract_page_metadata,
+)
 from .prompts.qa_prompt import (
     generate_grounded_answer,
     get_genai_client,
@@ -216,6 +220,8 @@ async def ingest_manual(
     all_chunks = []
     total_extracted_images = 0
     total_extracted_tables = 0
+    # Derive manufacturer strictly from document content (cover page), NEVER filename
+    content_manufacturer = extract_document_manufacturer(pdf_doc)
 
     # 3. Extract text, structured tables, and technical diagrams page-by-page
     for page_idx in range(total_pages):
@@ -229,6 +235,7 @@ async def ingest_manual(
         total_extracted_tables += len(page_tables)
 
         page_num = page_idx + 1
+        page_meta = extract_page_metadata(page_text, page_num)
         chunks = chunk_text_by_page(
             text=page_text,
             page_num=page_num,
@@ -240,6 +247,9 @@ async def ingest_manual(
             chunk_overlap=settings.CHUNK_OVERLAP,
             images=page_images,
             tables=page_tables,
+            printed_page=page_meta.get("printed_page"),
+            section_title=page_meta.get("section_title"),
+            content_manufacturer=content_manufacturer,
         )
         all_chunks.extend(chunks)
 
@@ -254,11 +264,17 @@ async def ingest_manual(
             ),
         )
 
-    # 4. Save the catalog / manual PDF file to data/manuals/ and upsert catalog metadata
+    # 4. Store in ChromaDB FIRST so a failed embedding step never leaves an unindexed orphan PDF card
+    vstore = get_vector_store()
+    chunks_stored = vstore.add_chunks(all_chunks)
+    _sync_rag_runtime(vstore, force=True)
+    get_llm_router().invalidate_cache()
+
+    # 5. Save the catalog / manual PDF file to data/manuals/ and upsert catalog metadata
     os.makedirs(settings.MANUALS_DIR, exist_ok=True)
     clean_manual_id = manual_id.strip()
     clean_asset_type = asset_type.strip()
-    clean_manufacturer = manufacturer.strip()
+    clean_manufacturer = content_manufacturer or manufacturer.strip()
     safe_filename = f"{clean_manual_id}_{os.path.basename(filename)}"
     saved_file_path = os.path.join(settings.MANUALS_DIR, safe_filename)
     try:
@@ -296,14 +312,7 @@ async def ingest_manual(
         with open(catalog_path, "w", encoding="utf-8") as cf:
             json.dump(catalog_data, cf, indent=2, ensure_ascii=False)
     except Exception:
-        # If disk write fails, continue with vector ingestion
         saved_file_path = None
-
-    # 5. Store in ChromaDB persistent vector collection and sync hybrid + provenance indexes
-    vstore = get_vector_store()
-    chunks_stored = vstore.add_chunks(all_chunks)
-    _sync_rag_runtime(vstore, force=True)
-    get_llm_router().invalidate_cache()
 
     return IngestResponse(
         status="success",
@@ -430,33 +439,70 @@ def query_knowledge_base(request: QueryRequest):
         if qu.requested_page is not None:
             effective_filter["page_num"] = qu.requested_page
 
-        res = retriever.search(
-            query=active_q,
-            top_k=max(request.top_k, 8),
-            filter_dict=effective_filter if effective_filter else None,
-            candidate_multiplier=4,
-        )
-        if not res.results and "asset_type" in effective_filter:
-            relaxed = {k: v for k, v in effective_filter.items() if k != "asset_type"}
-            res = retriever.search(
-                query=active_q,
-                top_k=max(request.top_k, 8),
-                filter_dict=relaxed if relaxed else None,
+        is_table_or_multi = bool(qu.requests_table or qu.decomposed_subqueries)
+        effective_top_k = max(request.top_k, 12 if is_table_or_multi else 8)
+
+        if qu.decomposed_subqueries:
+            res = retriever.search_multi_query(
+                queries=[active_q, *qu.decomposed_subqueries],
+                top_k=effective_top_k,
+                filter_dict=effective_filter if effective_filter else None,
                 candidate_multiplier=4,
             )
+        else:
+            res = retriever.search(
+                query=active_q,
+                top_k=effective_top_k,
+                filter_dict=effective_filter if effective_filter else None,
+                candidate_multiplier=4,
+            )
+        if not res.results and "asset_type" in effective_filter:
+            relaxed = {k: v for k, v in effective_filter.items() if k != "asset_type"}
+            if qu.decomposed_subqueries:
+                res = retriever.search_multi_query(
+                    queries=[active_q, *qu.decomposed_subqueries],
+                    top_k=effective_top_k,
+                    filter_dict=relaxed if relaxed else None,
+                    candidate_multiplier=4,
+                )
+            else:
+                res = retriever.search(
+                    query=active_q,
+                    top_k=effective_top_k,
+                    filter_dict=relaxed if relaxed else None,
+                    candidate_multiplier=4,
+                )
         if res.results:
             had_raw_candidates = True
+
+        # Neighbor-chunk expansion: pull adjacent chunks & complete page tables on the same page
+        candidates = (
+            retriever.expand_neighbor_chunks(
+                res.results,
+                window=1,
+                include_page_tables=True,
+                max_total=12,
+            )
+            if is_table_or_multi
+            else res.results
+        )
+
         reranked = retriever.rerank_for_intent(
-            res.results,
+            candidates,
             qu,
             min_relevance_score=settings.RELEVANCE_THRESHOLD,
         )
-        # Preserve table chunks ahead of narrative duplicates when an explicit table/page is requested
-        if qu.requested_page is not None and qu.requests_table:
+        # Preserve atomic table chunks ahead of narrative duplicates when a table/page/section is requested
+        if qu.requests_table or qu.requested_page is not None:
+            req_sec = (qu.requested_section or "").strip().lower()
             reranked.sort(
                 key=lambda hit: (
-                    1 if int(hit.metadata.get("page_num") or 0) == qu.requested_page else 0,
-                    1 if hit.metadata.get("has_table") else 0,
+                    1 if (qu.requested_page is not None and int(hit.metadata.get("page_num") or 0) == qu.requested_page) else 0,
+                    1 if (req_sec and (
+                        str(hit.metadata.get("section_title") or "").lower().startswith(f"{req_sec} ")
+                        or f"section: {req_sec} " in hit.text[:260].lower()
+                    )) else 0,
+                    1 if (hit.metadata.get("has_table") or "[TABLE |" in hit.text) else 0,
                 ),
                 reverse=True,
             )
@@ -479,13 +525,34 @@ def query_knowledge_base(request: QueryRequest):
                     search_query = retry_q
                     break
 
+        max_emit = max(request.top_k, 8) if (qu.requests_table or qu.decomposed_subqueries) else request.top_k
         citations = [
             Citation(
                 document_name=str(hit.metadata.get("document_name") or hit.metadata.get("filename") or "Unknown"),
                 manual_id=str(hit.metadata.get("manual_id") or "UNKNOWN"),
-                manufacturer=str(hit.metadata.get("manufacturer") or "Unknown"),
+                manufacturer=str(
+                    hit.metadata.get("content_manufacturer")
+                    or hit.metadata.get("manufacturer")
+                    or "Unknown"
+                ),
                 asset_type=str(hit.metadata.get("asset_type") or "electrical_equipment"),
                 page_num=int(hit.metadata.get("page_num") or 1),
+                printed_page=(
+                    int(hit.metadata["printed_page"])
+                    if hit.metadata.get("printed_page") is not None
+                    else None
+                ),
+                section_title=(
+                    str(hit.metadata["section_title"])
+                    if hit.metadata.get("section_title")
+                    else None
+                ),
+                content_manufacturer=(
+                    str(hit.metadata["content_manufacturer"])
+                    if hit.metadata.get("content_manufacturer")
+                    else None
+                ),
+                has_table=bool(hit.metadata.get("has_table") or "[TABLE |" in hit.text),
                 similarity_score=calibrate_hybrid_similarity(
                     dense_score=hit.dense_score,
                     bm25_score=hit.bm25_score,
@@ -493,7 +560,7 @@ def query_knowledge_base(request: QueryRequest):
                     excerpt=hit.text,
                     metadata_text=" ".join(
                         str(hit.metadata.get(k) or "")
-                        for k in ("manufacturer", "document_name", "asset_type", "manual_id")
+                        for k in ("content_manufacturer", "manufacturer", "document_name", "asset_type", "manual_id", "section_title")
                     ),
                     topic_synonyms=qu.synonym_expansions,
                 ),
@@ -511,7 +578,7 @@ def query_knowledge_base(request: QueryRequest):
                 excerpt=hit.text,
                 images=[],
             )
-            for hit in relevant_hits[: request.top_k]
+            for hit in relevant_hits[:max_emit]
         ]
     else:
         raw_citations = vstore.similarity_search(
@@ -537,7 +604,10 @@ def query_knowledge_base(request: QueryRequest):
         citations = rel_hits[: request.top_k]
 
     elapsed_retrieval = time.perf_counter() - t_req0
-    llm_budget = max(1.8, min(2.9, 3.65 - elapsed_retrieval))
+    if qu.requests_table or qu.decomposed_subqueries:
+        llm_budget = 18.0
+    else:
+        llm_budget = max(1.8, min(2.9, 3.65 - elapsed_retrieval))
 
     response = generate_grounded_answer(
         query=request.query,

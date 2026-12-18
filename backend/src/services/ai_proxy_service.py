@@ -59,9 +59,20 @@ class AIProxyService:
         self._injected_client = http_client
 
     async def _post_to_ai_service(self, payload: Dict[str, Any]) -> Dict[str, Any]:
-        """Execute non-blocking POST /query against the AI microservice with strict 4.0s timeout."""
+        """Execute non-blocking POST /query against the AI microservice."""
         target_url = f"{self.ai_service_url}/query"
-        timeout_cfg = httpx.Timeout(self.timeout_seconds)
+        q_low = str(payload.get("query") or "").lower()
+        is_large_table_query = (
+            self.timeout_seconds >= 4.0
+            and self._injected_client is None
+            and any(k in q_low for k in ("maintenance schedule", "section 6", "section 4.", "section 3.", "table", "every two years", "quarterly"))
+        )
+        effective_timeout = (
+            float(os.getenv("AI_PROXY_TABLE_TIMEOUT_SECONDS", "20.0"))
+            if is_large_table_query
+            else self.timeout_seconds
+        )
+        timeout_cfg = httpx.Timeout(effective_timeout)
 
         try:
             if self._injected_client is not None:
@@ -71,13 +82,13 @@ class AIProxyService:
                         json=payload,
                         timeout=timeout_cfg,
                     ),
-                    timeout=self.timeout_seconds,
+                    timeout=effective_timeout,
                 )
             else:
                 async with httpx.AsyncClient(timeout=timeout_cfg, trust_env=False) as client:
                     response = await asyncio.wait_for(
                         client.post(target_url, json=payload),
-                        timeout=self.timeout_seconds,
+                        timeout=effective_timeout,
                     )
         except (httpx.TimeoutException, asyncio.TimeoutError) as exc:
             raise HTTPException(

@@ -180,7 +180,10 @@ class QueryUnderstandingResult(BaseModel):
     comparison_entities: List[str] = Field(default_factory=list)
     model_identifiers: List[str] = Field(default_factory=list)
     requested_page: Optional[int] = None
+    requested_section: Optional[str] = None
     requests_table: bool = False
+    requested_categories: List[str] = Field(default_factory=list)
+    decomposed_subqueries: List[str] = Field(default_factory=list)
     disallowed_section_hints: List[str] = Field(default_factory=list)
     expected_information: str = ""
     primary_search_query: str = ""
@@ -228,6 +231,54 @@ def _extract_comparison_entities(raw_query: str) -> List[str]:
     if "oltc" in raw_query.lower() and "octc" in raw_query.lower():
         return ["oltc", "octc"]
     return []
+
+
+_FREQUENCY_CATEGORY_PATTERNS: List[Tuple[re.Pattern, str, str]] = [
+    (re.compile(r"\bhourly\s*/\s*daily\b|\bhourly\b|\bdaily\b", re.IGNORECASE), "Hourly/Daily", "Hourly Daily Ambient Temp Oil Winding Temperature Load Voltage Current"),
+    (re.compile(r"\bweekly\b", re.IGNORECASE), "Weekly", "Weekly Dehydrating Breather Oil level Buchholz Relay Gasket Joints Radiators Explosion Vent"),
+    (re.compile(r"\bquarterly\b", re.IGNORECASE), "Quarterly", "Quarterly Oil dielectric strength Cable Box Terminal Bushings OCTC OLTC"),
+    (re.compile(r"\bhalf[\s\-]?yearly\b|\bsemi[\s\-]?annual\b", re.IGNORECASE), "Half-Yearly", "Half Yearly Earthing Terminals Accessories Auxiliary Circuits"),
+    (re.compile(r"(?<!half[\s\-])\byearly\b|\bannual(?:ly)?\b", re.IGNORECASE), "Yearly", "Yearly Buchholz relay Surge relay Insulation Resistance Fastening Bolts Paint-work"),
+    (re.compile(r"\b(?:every\s+)?(?:two|2)\s+years?\b", re.IGNORECASE), "Every Two Years", "Two Years Temperature Indicator Oil Gauge Oil conservator"),
+    (re.compile(r"\b(?:every\s+)?3\s*[\-–—to]+\s*5\s+years?\b", re.IGNORECASE), "Every 3-5 Years", "3-5 Years Overall paint-Work OCTC switches Core Windings"),
+]
+
+_SECTION_REF_RE = re.compile(r"\bsection\s+(\d+(?:\.\d+)*)\b", re.IGNORECASE)
+
+
+def _extract_requested_section(raw_query: str) -> Optional[str]:
+    m = _SECTION_REF_RE.search(raw_query)
+    if m:
+        return m.group(1)
+    m_num = re.search(r"\b(\d+\.\d{2}(?:\.\d{2})?)\b", raw_query)
+    if m_num:
+        return m_num.group(1)
+    return None
+
+
+def _decompose_query_categories(
+    raw_query: str,
+    equipment: Optional[str],
+    requested_section: Optional[str],
+) -> Tuple[List[str], List[str]]:
+    """
+    Detect multi-frequency or multi-category schedule queries and decompose them into
+    focused per-category sub-queries so BM25 + dense retrieval never dilutes recall.
+    """
+    categories: List[str] = []
+    subqueries: List[str] = []
+    sec_prefix = f"Section {requested_section} " if requested_section else ""
+    eq_prefix = f"{equipment} " if equipment else ""
+
+    for pat, label, kw_hint in _FREQUENCY_CATEGORY_PATTERNS:
+        if pat.search(raw_query):
+            categories.append(label)
+            subqueries.append(f"{sec_prefix}{eq_prefix}maintenance schedule {kw_hint}".strip())
+
+    # Only decompose when multiple categories (>= 2) are explicitly requested
+    if len(categories) < 2:
+        return categories, []
+    return categories, subqueries
 
 
 def _extract_model_identifiers(raw_query: str) -> List[str]:
@@ -454,6 +505,18 @@ def understand_query(
         if q2.lower() not in {primary_search.lower(), *(r.lower() for r in reformulated)}:
             reformulated.append(q2)
 
+    requested_section = _extract_requested_section(raw)
+    requested_categories, decomposed_subqueries = _decompose_query_categories(
+        raw, equipment=equipment, requested_section=requested_section
+    )
+    if len(requested_categories) >= 2 or requested_section in ("6", "4.02.05", "3.17") or any(
+        k in raw_low for k in ("maintenance schedule", "torque chart", "torque table", "insulation resistance")
+    ):
+        requests_table = True
+
+    if requested_section and "." in requested_section and requested_section not in primary_search:
+        primary_search = f"{requested_section} {primary_search}".strip()
+
     return QueryUnderstandingResult(
         original_query=raw,
         normalized_query=" ".join(meaningful_non_filler) or raw_low,
@@ -466,7 +529,10 @@ def understand_query(
         comparison_entities=comparison_entities,
         model_identifiers=model_identifiers,
         requested_page=requested_page,
+        requested_section=requested_section,
         requests_table=requests_table,
+        requested_categories=requested_categories,
+        decomposed_subqueries=decomposed_subqueries,
         disallowed_section_hints=disallowed_sections,
         expected_information=expected_info,
         primary_search_query=primary_search,

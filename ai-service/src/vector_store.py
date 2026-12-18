@@ -145,8 +145,9 @@ class VectorStoreManager:
 
         ids = [c.chunk_id for c in chunks]
         documents = [c.chunk_text for c in chunks]
-        metadatas: List[Dict[str, Any]] = [
-            {
+        metadatas: List[Dict[str, Any]] = []
+        for c in chunks:
+            meta: Dict[str, Any] = {
                 "manual_id": c.manual_id,
                 "asset_type": c.asset_type,
                 "manufacturer": c.manufacturer,
@@ -154,9 +155,16 @@ class VectorStoreManager:
                 "page_num": int(c.page_num),
                 "chunk_index": int(c.chunk_index),
                 "images": json.dumps(c.images),
+                "has_table": bool((c.metadata or {}).get("has_table", False)),
+                "chunk_type": str((c.metadata or {}).get("chunk_type", "narrative")),
             }
-            for c in chunks
-        ]
+            if (c.metadata or {}).get("printed_page") is not None:
+                meta["printed_page"] = int(c.metadata["printed_page"])
+            if (c.metadata or {}).get("section_title"):
+                meta["section_title"] = str(c.metadata["section_title"])
+            if (c.metadata or {}).get("content_manufacturer"):
+                meta["content_manufacturer"] = str(c.metadata["content_manufacturer"])
+            metadatas.append(meta)
 
         self.collection.upsert(
             ids=ids,

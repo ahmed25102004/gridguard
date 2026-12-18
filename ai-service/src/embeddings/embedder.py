@@ -286,6 +286,51 @@ def get_embedder(provider: Optional[str] = None) -> BaseEmbedder:
         return MockEmbedder()
 
 
+def _split_large_markdown_table(table_md: str, max_table_chars: int = 6000) -> List[str]:
+    """
+    Keep tables as ONE atomic chunk whenever possible (<= max_table_chars).
+    If a table genuinely exceeds max_table_chars, split ONLY on row boundaries
+    while repeating the [TABLE | ...] title and Markdown column header in every chunk.
+    """
+    cleaned = table_md.strip()
+    if len(cleaned) <= max_table_chars:
+        return [cleaned]
+
+    lines = [ln for ln in cleaned.splitlines() if ln.strip()]
+    header_lines: List[str] = []
+    body_start = 0
+    for idx, ln in enumerate(lines):
+        header_lines.append(ln)
+        if re.match(r"^\|\s*---", ln):
+            body_start = idx + 1
+            break
+
+    if body_start == 0 or body_start >= len(lines):
+        return [cleaned]
+
+    header_block = "\n".join(header_lines)
+    body_lines = lines[body_start:]
+
+    parts: List[str] = []
+    current_rows: List[str] = []
+    current_len = len(header_block)
+
+    for row in body_lines:
+        row_len = len(row) + 1
+        if current_rows and current_len + row_len > max_table_chars:
+            parts.append(header_block + "\n" + "\n".join(current_rows))
+            current_rows = [row]
+            current_len = len(header_block) + row_len
+        else:
+            current_rows.append(row)
+            current_len += row_len
+
+    if current_rows:
+        parts.append(header_block + "\n" + "\n".join(current_rows))
+
+    return parts
+
+
 def chunk_text_by_page(
     text: str,
     page_num: int,
@@ -297,47 +342,73 @@ def chunk_text_by_page(
     chunk_overlap: Optional[int] = None,
     images: Optional[List[str]] = None,
     tables: Optional[List[str]] = None,
+    printed_page: Optional[int] = None,
+    section_title: Optional[str] = None,
+    content_manufacturer: Optional[str] = None,
 ) -> List[DocumentChunk]:
     """
-    Chunk raw extracted page text into overlapping windows, strictly preserving
-    the physical PDF page number and all equipment provenance metadata.
+    Table-aware page chunker:
+      - Preserves every extracted Markdown table as ONE atomic chunk (preserving newlines,
+        header rows, section title, PDF page number, and printed page number).
+      - Chunks narrative body text separately (excluding duplicate appended table text)
+        into overlapping windows with section & page context prepended.
     """
     size = chunk_size or settings.CHUNK_SIZE
     overlap = chunk_overlap or settings.CHUNK_OVERLAP
     page_images = images or []
-    page_tables = tables or []
+    page_tables = [t.strip() for t in (tables or []) if t and t.strip()]
 
     if not text or not text.strip():
         return []
 
-    cleaned_text = re.sub(r"\s+", " ", text).strip()
+    # Separate narrative body from appended `### Technical Data Tables:` block so tables
+    # are NEVER flattened or sliced mid-row by character-window chunking.
+    narrative_text = text
+    table_marker = "### Technical Data Tables:"
+    if page_tables and table_marker in text:
+        narrative_text = text.split(table_marker, 1)[0].strip()
+
+    # Build lightweight provenance prefix for chunks
+    prefix_parts: List[str] = []
+    if section_title:
+        prefix_parts.append(f"Section: {section_title}")
+    if printed_page is not None and printed_page != page_num:
+        prefix_parts.append(f"PDF Page: {page_num} (Printed Page: {printed_page})")
+    else:
+        prefix_parts.append(f"PDF Page: {page_num}")
+    context_prefix = f"[{' | '.join(prefix_parts)}]\n" if prefix_parts else ""
+
+    base_meta = {
+        "manual_id": manual_id,
+        "asset_type": asset_type,
+        "manufacturer": manufacturer,
+        "document_name": document_name,
+        "page_num": page_num,
+    }
+    if printed_page is not None:
+        base_meta["printed_page"] = int(printed_page)
+    if section_title:
+        base_meta["section_title"] = section_title
+    if content_manufacturer:
+        base_meta["content_manufacturer"] = content_manufacturer
+
     chunks: List[DocumentChunk] = []
-
-    start = 0
     chunk_idx = 0
-    text_length = len(cleaned_text)
 
-    while start < text_length:
-        end = min(start + size, text_length)
-
-        # Break at sentence or word boundary if not at end of text
-        if end < text_length:
-            # Look for sentence boundary (. or ? or !) in the last 25% of the window
-            sentence_end = max(
-                cleaned_text.rfind(". ", start, end),
-                cleaned_text.rfind(".\n", start, end),
-                cleaned_text.rfind("; ", start, end),
-            )
-            if sentence_end > start + (size * 0.6):
-                end = sentence_end + 1
+    # 1. Emit atomic table chunks FIRST (preserving Markdown newlines & all rows together)
+    for tab_md in page_tables:
+        for tab_part in _split_large_markdown_table(tab_md, max_table_chars=6000):
+            # Ensure section/page context is present at top of table chunk
+            if not tab_part.startswith("[TABLE |") and context_prefix:
+                tab_body = f"{context_prefix}{tab_part}"
             else:
-                last_space = cleaned_text.rfind(" ", start, end)
-                if last_space > start + (size // 2):
-                    end = last_space
+                tab_body = tab_part
 
-        chunk_segment = cleaned_text[start:end].strip()
-        if chunk_segment:
             chunk_id = f"{manual_id}_p{page_num}_c{chunk_idx}"
+            meta = dict(base_meta)
+            meta["chunk_index"] = chunk_idx
+            meta["has_table"] = True
+            meta["chunk_type"] = "table"
             chunks.append(
                 DocumentChunk(
                     chunk_id=chunk_id,
@@ -347,31 +418,69 @@ def chunk_text_by_page(
                     document_name=document_name,
                     page_num=page_num,
                     chunk_index=chunk_idx,
-                    chunk_text=chunk_segment,
+                    chunk_text=tab_body,
                     images=page_images,
-                    tables=page_tables,
-                    metadata={
-                        "manual_id": manual_id,
-                        "asset_type": asset_type,
-                        "manufacturer": manufacturer,
-                        "document_name": document_name,
-                        "page_num": page_num,
-                        "chunk_index": chunk_idx,
-                    },
+                    tables=[tab_part],
+                    metadata=meta,
                 )
             )
             chunk_idx += 1
 
-        if end >= text_length:
-            break
+    # 2. Emit overlapping narrative chunks for body text
+    cleaned_text = re.sub(r"\s+", " ", narrative_text).strip()
+    if cleaned_text:
+        start = 0
+        text_length = len(cleaned_text)
 
-        # Calculate next start position using overlap without cutting mid-word
-        next_start = max(start + 1, end - overlap)
-        if next_start < text_length:
-            # Advance next_start to the next space or word boundary so chunks never start mid-word
-            space_pos = cleaned_text.find(" ", next_start)
-            if space_pos != -1 and space_pos < next_start + 40:
-                next_start = space_pos + 1
-        start = next_start
+        while start < text_length:
+            end = min(start + size, text_length)
+
+            if end < text_length:
+                sentence_end = max(
+                    cleaned_text.rfind(". ", start, end),
+                    cleaned_text.rfind(".\n", start, end),
+                    cleaned_text.rfind("; ", start, end),
+                )
+                if sentence_end > start + (size * 0.6):
+                    end = sentence_end + 1
+                else:
+                    last_space = cleaned_text.rfind(" ", start, end)
+                    if last_space > start + (size // 2):
+                        end = last_space
+
+            chunk_segment = cleaned_text[start:end].strip()
+            if chunk_segment:
+                body_with_ctx = f"{context_prefix}{chunk_segment}" if context_prefix else chunk_segment
+                chunk_id = f"{manual_id}_p{page_num}_c{chunk_idx}"
+                meta = dict(base_meta)
+                meta["chunk_index"] = chunk_idx
+                meta["has_table"] = False
+                meta["chunk_type"] = "narrative"
+                chunks.append(
+                    DocumentChunk(
+                        chunk_id=chunk_id,
+                        manual_id=manual_id,
+                        asset_type=asset_type,
+                        manufacturer=manufacturer,
+                        document_name=document_name,
+                        page_num=page_num,
+                        chunk_index=chunk_idx,
+                        chunk_text=body_with_ctx,
+                        images=page_images,
+                        tables=page_tables if not chunks else [],
+                        metadata=meta,
+                    )
+                )
+                chunk_idx += 1
+
+            if end >= text_length:
+                break
+
+            next_start = max(start + 1, end - overlap)
+            if next_start < text_length:
+                space_pos = cleaned_text.find(" ", next_start)
+                if space_pos != -1 and space_pos < next_start + 40:
+                    next_start = space_pos + 1
+            start = next_start
 
     return chunks

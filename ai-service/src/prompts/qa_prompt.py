@@ -302,16 +302,23 @@ def _translate_to_arabic_grounded(english_summary: str) -> str:
         return "\n  ".join(f"- {line}" for line in unmatched_en[:2])
     return english_summary.strip()
 
-GROUNDED_SYSTEM_PROMPT = """You are GridGuard AI, a certified electrical substation engineering assistant specializing in technical documentation, protective relays, switchgear, and power transformers (ABB, Siemens, Schneider Electric).
+GROUNDED_SYSTEM_PROMPT = """You are GridGuard AI, a certified electrical substation engineering assistant specializing in technical documentation, protective relays, switchgear, and power transformers.
 
 CRITICAL GROUNDING & VERIFICATION RULES:
 1. Answer the EXACT question asked (Question Intent: {intent} — Expected Evidence: {expected_information}).
-2. Use ONLY facts, ratings, wiring schematics, and procedures explicitly supported by the Provided Technical Excerpts below as manual evidence.
+2. Use ONLY facts, ratings, wiring schematics, table rows, and procedures explicitly supported by the Provided Technical Excerpts below as manual evidence.
 3. NEVER confuse general equipment operating principles with installation warnings, Marshalling Box wiring, or preventive maintenance checklists.
 4. NEVER introduce unrelated specifications, invent ratings/limits, or fabricate page references.
-5. CITATION ENFORCEMENT: Every manual-supported claim MUST include an inline citation matching an excerpt that actually supports that claim:
+5. METADATA HYGIENE: NEVER treat a file name (e.g. a filename starting with "ABB_...") as a factual source for manufacturer or equipment identity. State a manufacturer ONLY when explicitly confirmed in the document content or cover-page manufacturer field; otherwise do not claim a manufacturer.
+6. CITATION ENFORCEMENT: Every manual-supported claim or group MUST include an inline citation matching an excerpt that actually supports it:
    [Document: <document_name> | Page: <page_num>]
-6. If the Provided Technical Excerpts do not directly answer the question, output EXACTLY:
+   Whenever a PDF page number and a printed page number differ (e.g. PDF Page 30, Printed Page 29), explicitly report BOTH in prose (e.g. "PDF page 30 (printed page 29)") alongside the inline tag.
+7. STRICT "NOT SPECIFIED" RULE:
+   - Use "Not specified" ONLY for a specific field that is genuinely empty or dashed ("-") inside a retrieved row (e.g. Ambient Temp. corrective action is "-").
+   - NEVER output "Not specified" for an entire category unless you have verified ALL retrieved excerpts contain nothing about it.
+   - If a requested category is genuinely missing from the retrieved excerpts, explicitly write "Retrieval incomplete for this category" instead of "Not specified".
+8. COMPLETENESS SELF-CHECK: When a structured table or multi-category schedule is requested, verify EVERY requested category and EVERY numbered row present in the retrieved excerpts is included completely with zero omissions and zero mid-sentence truncation.
+9. If the Provided Technical Excerpts do not directly answer the question, output EXACTLY:
 "{fallback_message}"
 """
 
@@ -334,20 +341,37 @@ USER_PROMPT_TEMPLATE = """Provided Technical Excerpts:
 
 Technical Operator Query: {query}
 Expected Information: {expected_information}
-
-Provide a concise, technically grounded answer (max 4-6 bullet points, or all explicit rows if a specific table/page is requested, keeping every citation tag complete) addressing the exact question and citing the supporting document and page number for each point. Never infer or invent missing intervals or specifications; state "Not specified" if absent from the passage. If the excerpts do not actually answer the question, output the fallback message."""
+{completeness_hint}
+Provide a complete, technically grounded answer addressing the exact question and citing the supporting PDF page (plus printed page when different) and inline tag `[Document: <document_name> | Page: <page_num>]`. If a full table or multi-frequency schedule is requested, include ALL explicit rows and categories without omitting any item or truncating mid-sentence. Never infer manufacturer names from filenames. Use "Not specified" ONLY for an individual empty/"-" field inside a present row; use "Retrieval incomplete for this category" if an entire requested category is absent from all retrieved excerpts. If the excerpts do not actually answer the question, output the fallback message."""
 
 
 def format_context_block(citations: List[Citation]) -> str:
     """
-    Format a list of retrieved citations into a structured, labeled context block.
+    Format retrieved citations into a structured, metadata-hygienic context block.
+    NEVER injects misleading upload filenames as factual manufacturer metadata;
+    reports content-derived cover-page manufacturer and both PDF + printed page numbers.
     """
     if not citations:
         return "No relevant technical documentation excerpts found."
 
     blocks = []
     for i, cit in enumerate(citations, 1):
-        header = f"--- Excerpt {i} [Document: {cit.document_name} | Manufacturer: {cit.manufacturer} | Asset: {cit.asset_type} | Page: {cit.page_num} | Similarity: {cit.similarity_score:.2f}] ---"
+        page_desc = (
+            f"PDF Page: {cit.page_num} (Printed Page: {cit.printed_page})"
+            if cit.printed_page is not None and cit.printed_page != cit.page_num
+            else f"PDF Page: {cit.page_num}"
+        )
+        mfr_desc = (
+            cit.content_manufacturer
+            if cit.content_manufacturer
+            else "Not stated in cover metadata (DO NOT infer from citation tag filename)"
+        )
+        sec_part = f" | Section: {cit.section_title}" if cit.section_title else ""
+        header = (
+            f"--- Excerpt {i} [Citation Tag: [Document: {cit.document_name} | Page: {cit.page_num}] "
+            f"| {page_desc}{sec_part} | Document Manufacturer (from cover content): {mfr_desc} "
+            f"| Asset: {cit.asset_type}] ---"
+        )
         blocks.append(f"{header}\n{cit.excerpt.strip()}")
 
     return "\n\n".join(blocks)
@@ -370,16 +394,23 @@ def build_qa_prompt(
     )
     if output_language == "ar":
         system_part += (
-            "\n7. ARABIC EXPLANATION MODE: Explain the answer clearly in crisp, natural "
+            "\n10. ARABIC EXPLANATION MODE: Explain the answer clearly in crisp, natural "
             "technical Arabic (you may include key English OEM terms/units like `OTI`, `WTI`, "
             "`BDV`, `Oil conservator`, `SF6`, `kV`, `bar`, `°C`, `Two Years` in parentheses "
             "where helpful), while preserving every `[Document: <document_name> | Page: <page_num>]` citation verbatim."
         )
     context_block = format_context_block(citations)
+    completeness_hint = ""
+    if active_qu.requested_categories:
+        cats_str = ", ".join(active_qu.requested_categories)
+        completeness_hint = (
+            f"Required Categories Checklist (verify EVERY category before finishing): {cats_str}\n"
+        )
     user_part = USER_PROMPT_TEMPLATE.format(
         context_block=context_block,
         query=query,
         expected_information=active_qu.expected_information or "Direct evidence answering the question",
+        completeness_hint=completeness_hint,
     )
     return f"{system_part}\n\n{user_part}"
 
@@ -947,13 +978,14 @@ def generate_grounded_answer(
                 break
 
     top_cit = valid_citations[0]
+    display_mfr = top_cit.content_manufacturer or "the uploaded equipment manual"
     if wants_arabic:
         header = (
-            f"ملخص التوثيق الرسمي لـ {top_cit.manufacturer} ({top_cit.asset_type}) — "
+            f"ملخص التوثيق الرسمي ({display_mfr} — {top_cit.asset_type}) — "
             "اضغط على أرقام الصفحات بالأسفل لعرض الكتيب الأصلي:"
         )
     else:
-        header = f"Based on verified substation equipment documentation for {top_cit.manufacturer} ({top_cit.asset_type}):"
+        header = f"Based on verified substation equipment documentation ({display_mfr}, {top_cit.asset_type}):"
     answer = f"{header}\n\n" + "\n\n".join(grounded_points)
     final_status = VerificationStatus.VERIFIED_MANUAL_ANSWER
     status_reason = "Verified against relevant OEM equipment manual passages."
@@ -973,7 +1005,10 @@ def generate_grounded_answer(
                 output_language=detected_lang,
                 qu=qu,
             )
-            max_tokens = 480 if (qu.requested_page is not None or qu.requests_table) else 340
+            if qu.requests_table or qu.requested_categories or qu.requested_page is not None:
+                max_tokens = 3072
+            else:
+                max_tokens = 640
             raw_llm_text = None
             if llm_router.has_configured_provider():
                 try:
