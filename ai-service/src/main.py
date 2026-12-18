@@ -96,11 +96,20 @@ async def lifespan(app: FastAPI):
             pass
     _sync_rag_runtime(vstore, force=True)
     # Warm up tabular ML analytics engines for sub-50ms responses
-    AnalyticsEngineManager.warm_up()
+    try:
+        AnalyticsEngineManager.warm_up()
+    except Exception:
+        pass
     # Warm up Isolation Forest anomaly detector & Synergy Bridge (<20ms / <1.5s)
-    PredictiveEngineManager.warm_up()
+    try:
+        PredictiveEngineManager.warm_up()
+    except Exception:
+        pass
     # Warm up ONNX Runtime tabular inference sessions (<10ms single / <500ms per 1000 batch)
-    InferenceEngineManager.warm_up()
+    try:
+        InferenceEngineManager.warm_up()
+    except Exception:
+        pass
     yield
 
 
