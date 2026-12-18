@@ -122,12 +122,16 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(GZipMiddleware, minimum_size=256)
 
 # Configure Cross-Origin Resource Sharing (CORS) for web dashboard & mobile clients
-origins = [
-    "http://localhost:3000",  # React / Next.js local dashboard
-    "http://localhost:5173",  # Vite dev server
-    "http://localhost:8080",
-    "*",  # Permissive in dev to allow mobile emulator and IoT simulator connections
-]
+_cors_env = os.getenv("CORS_ORIGINS", "").strip()
+if _cors_env:
+    origins = [o.strip() for o in _cors_env.split(",") if o.strip()]
+else:
+    origins = [
+        "http://localhost:3000",  # React / Next.js local dashboard
+        "http://localhost:5173",  # Vite dev server
+        "http://localhost:8080",
+        "*",  # Permissive in dev to allow mobile emulator and IoT simulator connections
+    ]
 
 app.add_middleware(
     CORSMiddleware,

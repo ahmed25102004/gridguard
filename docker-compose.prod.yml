@@ -1,0 +1,168 @@
+# GridGuard Production Stack for Hostinger VPS (Docker Compose)
+# Domain: https://gridpulseintelligence.tech | API: https://api.gridpulseintelligence.tech
+#
+# Usage on VPS:
+#   cp .env.prod.example .env && nano .env
+#   docker compose -f docker-compose.prod.yml up -d --build
+
+name: gridguard-prod
+
+services:
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:-admin@gridpulseintelligence.tech}
+    volumes:
+      - ./deployments/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web-dashboard
+      - backend
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - gridguard-net
+
+  web-dashboard:
+    build:
+      context: ./web-dashboard
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://api.gridpulseintelligence.tech}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://api.gridpulseintelligence.tech}
+    depends_on:
+      backend:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - gridguard-net
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:?set POSTGRES_USER}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-gridguard}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379/0
+      AI_SERVICE_URL: http://ai-service:8001
+      MQTT_HOST: emqx
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://gridpulseintelligence.tech,https://www.gridpulseintelligence.tech}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ai-service:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - gridguard-net
+
+  ai-service:
+    build:
+      context: ./ai-service
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379/0
+      MQTT_HOST: emqx
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-onnx}
+      RAG_CACHE_ENABLED: ${RAG_CACHE_ENABLED:-true}
+      RAG_CACHE_SIMILARITY_THRESHOLD: ${RAG_CACHE_SIMILARITY_THRESHOLD:-0.96}
+    volumes:
+      - ai_chroma_data:/app/ai-service/data/chroma_db
+      - ai_manuals_data:/app/ai-service/data/manuals
+      - ai_images_data:/app/ai-service/data/images
+      - ai_onnx_artifacts:/app/ai-service/data/artifacts/onnx
+    depends_on:
+      redis:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - gridguard-net
+
+  postgres:
+    image: postgis/postgis:16-3.4
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-gridguard}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-gridguard}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - gridguard-net
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - gridguard-net
+
+  emqx:
+    image: emqx/emqx:5.8.0
+    restart: unless-stopped
+    environment:
+      EMQX_DASHBOARD__DEFAULT_PASSWORD: ${EMQX_DASHBOARD_PASSWORD:?set EMQX_DASHBOARD_PASSWORD}
+    volumes:
+      - emqx_data:/opt/emqx/data
+    healthcheck:
+      test: ["CMD", "emqx", "ctl", "status"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - gridguard-net
+
+volumes:
+  caddy_data:
+  caddy_config:
+  postgres_data:
+  redis_data:
+  emqx_data:
+  ai_chroma_data:
+  ai_manuals_data:
+  ai_images_data:
+  ai_onnx_artifacts:
+
+networks:
+  gridguard-net:
+    driver: bridge
