@@ -145,10 +145,10 @@ class AnalyticsEngineManager:
             cls._mttr_calculator = MTTRCalculator(df=synth_df)
             cls._mttr_calculator.precompute_all()
 
-            cls._failure_engine = FailureDistributionEngine(df=synth_df)
+            cls._failure_engine = FailureDistributionEngine(data=synth_df)
             cls._failure_engine.precompute_all()
 
-            cls._weather_engine = WeatherImpactEngine(df=synth_df, baseline_condition="Sunny")
+            cls._weather_engine = WeatherImpactEngine(data=synth_df, baseline_condition="Sunny")
             cls._weather_engine.precompute_all()
 
         cls._is_warmed = True
