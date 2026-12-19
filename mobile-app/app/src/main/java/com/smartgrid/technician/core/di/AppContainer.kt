@@ -31,8 +31,17 @@ import com.smartgrid.technician.features.auth.AuthRepository
 import com.smartgrid.technician.features.auth.AuthRepositoryImpl
 import com.smartgrid.technician.features.tasks.data.TaskRepository
 import com.smartgrid.technician.features.tasks.data.TaskRepositoryImpl
+import com.smartgrid.technician.features.sync.data.ConfigurableSyncRemoteDataSource
+import com.smartgrid.technician.features.sync.data.MutationQueue
+import com.smartgrid.technician.features.sync.data.SqlCipherMutationQueue
+import com.smartgrid.technician.features.sync.data.SyncRemoteDataSource
+import com.smartgrid.technician.features.sync.data.SyncService
+import com.smartgrid.technician.features.sync.data.SyncServiceImpl
 import com.smartgrid.technician.features.workorders.data.WorkOrderRepository
 import com.smartgrid.technician.features.workorders.data.WorkOrderRepositoryImpl
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 /**
  * Dependency container providing core and feature singletons for the application.
@@ -43,6 +52,7 @@ interface AppContainer {
     val workOrderDao: WorkOrderDao
     val chatHistoryDao: ChatHistoryDao
     val alertDao: AlertDao
+    val mutationQueue: MutationQueue
     val localNotificationManager: LocalNotificationManager
     val connectivityObserver: ConnectivityObserver
     val apiService: ApiService
@@ -52,6 +62,7 @@ interface AppContainer {
     val assistantRepository: AssistantRepository
     val alertRepository: AlertRepository
     val workOrderRepository: WorkOrderRepository
+    val syncService: SyncService
 }
 
 class DefaultAppContainer(private val context: Context) : AppContainer {
@@ -80,6 +91,14 @@ class DefaultAppContainer(private val context: Context) : AppContainer {
 
     override val alertDao: AlertDao by lazy {
         SqlCipherAlertDao(localDb as SqlCipherLocalDb)
+    }
+
+    override val mutationQueue: MutationQueue by lazy {
+        SqlCipherMutationQueue(localDb as SqlCipherLocalDb)
+    }
+
+    private val appScope by lazy {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 
     override val localNotificationManager: LocalNotificationManager by lazy {
@@ -154,6 +173,23 @@ class DefaultAppContainer(private val context: Context) : AppContainer {
         WorkOrderRepositoryImpl(
             workOrderDao = workOrderDao,
             alertRepository = alertRepository
+        )
+    }
+
+    private val syncRemoteDataSource: SyncRemoteDataSource by lazy {
+        ConfigurableSyncRemoteDataSource(
+            okHttpClient = okHttpClient,
+            tokenProvider = { secureStorage.getAccessToken() }
+        )
+    }
+
+    override val syncService: SyncService by lazy {
+        SyncServiceImpl(
+            mutationQueue = mutationQueue,
+            workOrderDao = workOrderDao,
+            remoteDataSource = syncRemoteDataSource,
+            connectivityObserver = connectivityObserver,
+            serviceScope = appScope
         )
     }
 }

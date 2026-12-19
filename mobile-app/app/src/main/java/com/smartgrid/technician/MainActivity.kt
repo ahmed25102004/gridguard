@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.ElectricalServices
 import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Storage
@@ -64,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -86,8 +88,14 @@ import com.smartgrid.technician.features.assets.ui.AssetListScreen
 import com.smartgrid.technician.features.assets.ui.AssetListViewModel
 import com.smartgrid.technician.features.assistant.presentation.AiChatScreen
 import com.smartgrid.technician.features.assistant.viewmodel.AiChatViewModel
+import com.smartgrid.technician.features.scanner.ui.QrScannerScreen
+import com.smartgrid.technician.features.scanner.ui.QrScannerViewModel
+import com.smartgrid.technician.features.sync.data.ConflictResolution
+import com.smartgrid.technician.features.sync.data.SyncUiState
+import com.smartgrid.technician.features.sync.ui.SyncStatusWidget
 import com.smartgrid.technician.features.workorders.ui.QuickWorkOrderDialog
 import com.smartgrid.technician.features.workorders.ui.WorkOrderViewModel
+import kotlinx.coroutines.launch
 import com.smartgrid.technician.features.auth.AuthState
 import com.smartgrid.technician.features.auth.AuthViewModel
 import com.smartgrid.technician.features.auth.LoginScreen
@@ -218,6 +226,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val qrScannerViewModel: QrScannerViewModel by viewModels {
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                val app = application as SmartGridApplication
+                return QrScannerViewModel(
+                    assetRepository = app.container.assetRepository
+                ) as T
+            }
+        }
+    }
+
     private val pendingDeepLinkAlertId = mutableStateOf<String?>(null)
 
     private val requestNotificationPermissionLauncher = registerForActivityResult(
@@ -266,6 +286,9 @@ class MainActivity : ComponentActivity() {
                         if (isAuthenticated && uiState.authState is AuthState.Authenticated) {
                             val authenticatedState = uiState.authState as AuthState.Authenticated
                             val alertUiState by alertViewModel.uiState.collectAsStateWithLifecycle()
+                            val app = application as SmartGridApplication
+                            val syncUiState by app.container.syncService.syncState.collectAsStateWithLifecycle()
+                            val coroutineScope = rememberCoroutineScope()
 
                             var currentDestination by rememberSaveable { mutableStateOf("dashboard") }
                             var activeAssetId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -347,11 +370,33 @@ class MainActivity : ComponentActivity() {
                                         onBackClick = { currentDestination = "dashboard" }
                                     )
                                 }
+                                "qr_scanner" -> {
+                                    BackHandler { currentDestination = "dashboard" }
+                                    QrScannerScreen(
+                                        viewModel = qrScannerViewModel,
+                                        onAssetMatched = { asset ->
+                                            activeAssetId = asset.id
+                                            currentDestination = "detail"
+                                        },
+                                        onBackClick = { currentDestination = "dashboard" }
+                                    )
+                                }
                                 else -> {
                                     TechnicianWorkspaceScreen(
                                         session = authenticatedState.session,
                                         isOffline = authenticatedState.isOffline,
                                         alertUiState = alertUiState,
+                                        syncUiState = syncUiState,
+                                        onSyncNow = {
+                                            coroutineScope.launch {
+                                                app.container.syncService.syncNow()
+                                            }
+                                        },
+                                        onResolveConflict = { mutationId, resolution ->
+                                            coroutineScope.launch {
+                                                app.container.syncService.resolveConflict(mutationId, resolution)
+                                            }
+                                        },
                                         onOpenAlertDetails = { alert ->
                                             alertViewModel.openAlertDetails(alert)
                                         },
@@ -368,6 +413,7 @@ class MainActivity : ComponentActivity() {
                                             aiChatViewModel.loadHistory()
                                             currentDestination = "assistant"
                                         },
+                                        onNavigateToQrScanner = { currentDestination = "qr_scanner" },
                                         onLogout = { authViewModel.logout() }
                                     )
                                 }
@@ -410,12 +456,16 @@ fun TechnicianWorkspaceScreen(
     session: UserSession,
     isOffline: Boolean,
     alertUiState: AlertUiState,
+    syncUiState: SyncUiState,
+    onSyncNow: () -> Unit,
+    onResolveConflict: (String, ConflictResolution) -> Unit,
     onOpenAlertDetails: (com.smartgrid.technician.features.alerts.data.AlertEntity) -> Unit,
     onQuickCreateWorkOrder: (com.smartgrid.technician.features.alerts.data.AlertEntity) -> Unit,
     onRetryAlerts: () -> Unit,
     onNavigateToAssets: () -> Unit,
     onNavigateToTasks: () -> Unit,
     onNavigateToAssistant: () -> Unit,
+    onNavigateToQrScanner: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -462,6 +512,13 @@ fun TechnicianWorkspaceScreen(
                 onOpenDetails = onOpenAlertDetails,
                 onQuickCreateWorkOrder = onQuickCreateWorkOrder,
                 onRetry = onRetryAlerts
+            )
+
+            // ── OFFLINE-FIRST DELTA SYNC STATUS WIDGET (SPRINT 6) ───────
+            SyncStatusWidget(
+                syncState = syncUiState,
+                onSyncNow = onSyncNow,
+                onResolveConflict = onResolveConflict
             )
 
             // ── PROFILE CARD (Matches Reference Image) ──────────────────
@@ -576,6 +633,65 @@ fun TechnicianWorkspaceScreen(
                             color = bannerTint.copy(alpha = 0.85f)
                         )
                     }
+                }
+            }
+
+            // ── QR CODE ASSET SCANNER ACTION CARD (SPRINT 6) ────────────
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onNavigateToQrScanner),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ElectricBlueContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QrCodeScanner,
+                                contentDescription = null,
+                                tint = ElectricBlue,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column {
+                            Text(
+                                text = "Scan Asset QR Tag",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = AppTextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Instant Equipment Lookup via Camera",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SlateBlue
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = "Navigate to QR Scanner",
+                        tint = ElectricBlue
+                    )
                 }
             }
 
