@@ -31,6 +31,8 @@ class SmartGridApplication : Application() {
                 container.taskRepository.seedInitialWorkOrdersIfEmpty(BaselineWorkOrders.initialList)
                 container.assistantRepository.seedManualExcerptsIfEmpty(BaselineManualExcerpts.initialList)
                 container.alertRepository.seedInitialAlertsIfEmpty(BaselineAlerts.initialList)
+                container.syncService.refreshState()
+                container.syncService.startMonitoring()
             } catch (_: Exception) {}
         }
     }
