@@ -635,12 +635,27 @@ class SyncService:
                         select(Asset).where(Asset.asset_id == str(eq_code))
                     ).scalar_one_or_none()
 
-                sub_id = (
-                    payload.get("substation_id")
-                    or (linked_asset.substation_id if linked_asset else None)
-                    or effective_substation
-                    or getattr(user, "substation_id", None)
-                )
+                requested_sub = payload.get("substation_id")
+                asset_sub = linked_asset.substation_id if linked_asset else None
+                if effective_substation is not None:
+                    # Scoped user: the server decides the substation, never the client.
+                    for candidate in (requested_sub, asset_sub):
+                        if candidate is not None and str(candidate) != str(effective_substation):
+                            return (
+                                MutationResultItem(
+                                    idempotency_key=mut.idempotency_key,
+                                    entity_type="work_order",
+                                    operation="create",
+                                    entity_id="unknown",
+                                    status="REJECTED",
+                                    message="Substation is outside your access scope.",
+                                ),
+                                None,
+                                False,
+                            )
+                    sub_id = effective_substation
+                else:
+                    sub_id = requested_sub or asset_sub or getattr(user, "substation_id", None)
                 title = str(payload.get("title") or "Offline Field Maintenance Order").strip()
                 wo = WorkOrder(
                     work_order_number=str(wo_num) if wo_num else None,
@@ -685,6 +700,10 @@ class SyncService:
                 wo_obj = db.execute(
                     select(WorkOrder).where(WorkOrder.work_order_number == target_ref)
                 ).scalar_one_or_none()
+
+            if wo_obj is not None and effective_substation is not None:
+                if str(wo_obj.substation_id) != str(effective_substation):
+                    wo_obj = None  # out of scope: indistinguishable from "not found"
 
             if wo_obj is None:
                 return (
@@ -815,9 +834,16 @@ class SyncService:
                     None,
                     False,
                 )
-            wo_exists = db.execute(
-                select(WorkOrder.id).where(WorkOrder.id == int(wo_id_raw))
-            ).scalar_one_or_none()
+            wo_row = db.execute(
+                select(WorkOrder.id, WorkOrder.substation_id).where(WorkOrder.id == int(wo_id_raw))
+            ).first()
+            wo_exists = wo_row[0] if wo_row is not None else None
+            if (
+                wo_row is not None
+                and effective_substation is not None
+                and str(wo_row[1]) != str(effective_substation)
+            ):
+                wo_exists = None  # out of scope: indistinguishable from "does not exist"
             if wo_exists is None:
                 return (
                     MutationResultItem(
@@ -872,6 +898,12 @@ class SyncService:
             else:
                 asset_stmt = asset_stmt.where(Asset.asset_id == ref)
             asset_obj = db.execute(asset_stmt).scalar_one_or_none()
+            if (
+                asset_obj is not None
+                and effective_substation is not None
+                and str(asset_obj.substation_id) != str(effective_substation)
+            ):
+                asset_obj = None  # out of scope: indistinguishable from "not found"
 
             if asset_obj is None:
                 return (
@@ -980,6 +1012,12 @@ class SyncService:
             else:
                 al_stmt = al_stmt.where(Alert.alert_uid == ref)
             alert_obj = db.execute(al_stmt).scalar_one_or_none()
+            if (
+                alert_obj is not None
+                and effective_substation is not None
+                and str(alert_obj.substation_id) != str(effective_substation)
+            ):
+                alert_obj = None  # out of scope: indistinguishable from "not found"
             if alert_obj is None:
                 return (
                     MutationResultItem(
