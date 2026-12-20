@@ -1,0 +1,43 @@
+# Isolated chaos lab. The network is `internal` (no route to the outside world),
+# and only the `client` container gets NET_ADMIN, so faults can never leak to the host.
+name: gridguard-chaos
+
+services:
+  broker:
+    image: eclipse-mosquitto:2
+    container_name: chaos-broker
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    networks: [chaosnet]
+
+  collector:
+    build:
+      context: ..
+      dockerfile: lab/Dockerfile
+    container_name: chaos-collector
+    command: ["python", "/app/chaos_workload.py", "collector", "--mqtt-host", "broker", "--db", "/data/server.db"]
+    volumes:
+      - collector-data:/data
+    depends_on: [broker]
+    networks: [chaosnet]
+
+  client:
+    build:
+      context: ..
+      dockerfile: lab/Dockerfile
+    container_name: chaos-client
+    command: ["sleep", "infinity"]
+    cap_add: [NET_ADMIN]          # needed for tc / iptables inside THIS container only
+    volumes:
+      - client-data:/data
+    depends_on: [broker, collector]
+    networks: [chaosnet]
+
+networks:
+  chaosnet:
+    driver: bridge
+    internal: true
+
+volumes:
+  collector-data:
+  client-data:

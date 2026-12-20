@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "comment": "Network fault profiles for the GridGuard chaos harness. Loss is injected with iptables (statistic match) and latency with tc netem. Allowed loss range for non-blackout profiles: 0 or 5-50 percent.",
+  "defaults": {
+    "direction": "both",
+    "loss_backend": "iptables",
+    "interface": "eth0",
+    "duration_s": 20,
+    "delay_ms": 0,
+    "jitter_ms": 0,
+    "loss_percent": 0,
+    "blackout": false
+  },
+  "profiles": {
+    "baseline": {
+      "description": "No fault injected. Control run used to compare against the other profiles.",
+      "duration_s": 5
+    },
+    "loss_5": {
+      "description": "Light packet loss (5%) in both directions.",
+      "loss_percent": 5
+    },
+    "loss_10": {
+      "description": "Moderate packet loss (10%) in both directions.",
+      "loss_percent": 10
+    },
+    "loss_20": {
+      "description": "Heavy packet loss (20%) in both directions.",
+      "loss_percent": 20
+    },
+    "loss_30": {
+      "description": "Severe packet loss (30%) in both directions.",
+      "loss_percent": 30
+    },
+    "loss_50": {
+      "description": "Extreme packet loss (50%) in both directions.",
+      "loss_percent": 50
+    },
+    "latency_200": {
+      "description": "Added egress latency of 200 ms with 50 ms jitter (weak mobile signal).",
+      "delay_ms": 200,
+      "jitter_ms": 50
+    },
+    "latency_800": {
+      "description": "Added egress latency of 800 ms with 200 ms jitter (satellite-like link).",
+      "delay_ms": 800,
+      "jitter_ms": 200
+    },
+    "mobile_3g": {
+      "description": "Typical congested 3G link: 10% loss and 300 ms latency with 100 ms jitter.",
+      "loss_percent": 10,
+      "delay_ms": 300,
+      "jitter_ms": 100
+    },
+    "congested_50": {
+      "description": "Worst case combo: 50% loss plus 500 ms latency with 200 ms jitter.",
+      "loss_percent": 50,
+      "delay_ms": 500,
+      "jitter_ms": 200
+    },
+    "grid_blackout": {
+      "description": "Total network outage (100% drop) for the whole duration, then full recovery. Models a substation power or backhaul failure.",
+      "blackout": true,
+      "loss_percent": 100,
+      "duration_s": 15
+    }
+  }
+}
