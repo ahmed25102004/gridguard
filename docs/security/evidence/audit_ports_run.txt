@@ -1,0 +1,37 @@
+ Container gg-netlab-backend-1 Started 
+ Container gg-netlab-ai-service-1 Started 
+== static: ports published by the rendered compose files ==
+  [ OK ] ai-service: no published ports
+  [ OK ] backend: no published ports
+  [ OK ] caddy: 0.0.0.0:80->80/tcp
+  [ OK ] caddy: 0.0.0.0:443->443/tcp
+  [ OK ] caddy: 0.0.0.0:443->443/udp
+  [ OK ] crl-server: no published ports
+  [ OK ] emqx: 0.0.0.0:8883->8883/tcp
+  [ OK ] postgres: no published ports
+  [ OK ] redis: no published ports
+  [ OK ] web-dashboard: no published ports
+
+PORT AUDIT PASSED
+audit_exit=0
+== live: ports of running containers (project: gg-netlab) ==
+  [ OK ] gg-netlab-backend-1: nothing published to the host
+  [ OK ] gg-netlab-ai-service-1: nothing published to the host
+  [ OK ] gg-netlab-redis-1: nothing published to the host
+  [ OK ] gg-netlab-emqx-1: 127.0.0.1:8883 allowed
+  [ OK ] gg-netlab-web-dashboard-1: nothing published to the host
+  [ OK ] gg-netlab-caddy-1: nothing published to the host
+  [ OK ] gg-netlab-crl-server-1: nothing published to the host
+  [ OK ] gg-netlab-postgres-1: nothing published to the host
+  [ OK ] 8 container(s) inspected
+
+PORT AUDIT PASSED
+audit_exit=0
+== scan: nmap 127.0.0.1 ports 1-10000,18083 (from outside the stack) ==
+  [FAIL] port 111 is OPEN but not allow-listed
+  [ OK ] port 8883 open (allow-listed)
+
+PORT AUDIT FAILED: 1 violation(s)
+audit_exit=1
+ Network gg_ai_net Removed 
+ Network gg_mqtt_net Removed 

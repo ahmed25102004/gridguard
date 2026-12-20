@@ -1,0 +1,138 @@
+# GridGuard - Sprint 6 / Lane 7: Docker network segmentation (overlay on docker-compose.prod.yml).
+#
+# Usage, from the repository root:
+#   docker compose -f docker-compose.prod.yml -f deployments/networks/docker-compose.security.yml up -d --build
+#
+# What this overlay does
+#   1. Replaces the single flat network with five bridge subnets so a container can only reach the
+#      services it really needs. The backend is the only multi-homed container (the hub).
+#   2. Publishes NOTHING except Caddy (80/443) and the hardened EMQX mTLS port 8883. PostgreSQL, Redis,
+#      the AI service (and its embedded Chroma vector store) and plain MQTT 1883 have no host port.
+#   3. Swaps the stock EMQX for the audited broker configuration (mTLS, CRL, strict topic ACL).
+#   4. Gives every container a fixed IP so deployments/networks/iptables_rules.sh can write exact rules.
+#
+# Required in .env (see report): POSTGRES_*, REDIS_PASSWORD, EMQX_NODE_COOKIE, MQTT_INGEST_PASS.
+# Required files (git-ignored, created by scripts/generate_certs.sh and scripts/generate_mqtt_users.sh):
+#   deployments/emqx/certs/*, deployments/emqx/auth_bootstrap.csv
+
+services:
+  caddy:
+    networks: !override
+      gg_backend_net:
+        ipv4_address: 172.30.10.2
+
+  web-dashboard:
+    ports: !reset []
+    networks: !override
+      gg_backend_net:
+        ipv4_address: 172.30.10.3
+
+  backend:
+    ports: !reset []
+    networks: !override
+      gg_backend_net:
+        ipv4_address: 172.30.10.4
+      gg_db_net:
+        ipv4_address: 172.30.20.4
+      gg_mqtt_net:
+        ipv4_address: 172.30.30.4
+      gg_ai_net:
+        ipv4_address: 172.30.40.4
+      gg_cache_net:
+        ipv4_address: 172.30.50.4
+    environment:
+      MQTT_USERNAME: ${MQTT_INGEST_USER:-gridguard-ingest}
+      MQTT_PASSWORD: ${MQTT_INGEST_PASS:?set MQTT_INGEST_PASS (see deployments/emqx/mqtt_credentials.env)}
+
+  ai-service:
+    ports: !reset []
+    networks: !override
+      gg_ai_net:
+        ipv4_address: 172.30.40.2
+      gg_cache_net:
+        ipv4_address: 172.30.50.3
+
+  postgres:
+    ports: !reset []
+    networks: !override
+      gg_db_net:
+        ipv4_address: 172.30.20.2
+
+  redis:
+    ports: !reset []
+    networks: !override
+      gg_cache_net:
+        ipv4_address: 172.30.50.2
+
+  emqx:
+    ports: !override
+      - "8883:8883"
+    networks: !override
+      gg_mqtt_net:
+        ipv4_address: 172.30.30.2
+    environment: !override
+      EMQX_NODE__NAME: emqx@127.0.0.1
+      EMQX_NODE__COOKIE: ${EMQX_NODE_COOKIE:?set EMQX_NODE_COOKIE}
+      EMQX_AUTHORIZATION__DENY_ACTION: disconnect
+      EMQX_MQTT__PEER_CERT_AS_CLIENTID: cn
+      EMQX_LOG__CONSOLE__LEVEL: notice
+      # Plain MQTT stays on the internal gg_mqtt_net only (never published); iptables allows the backend alone.
+      EMQX_LISTENERS__TCP__DEFAULT__ENABLE: "true"
+    volumes: !override
+      - emqx_data:/opt/emqx/data
+      - ./deployments/emqx/emqx.conf:/opt/emqx/etc/emqx.conf:ro
+      - ./deployments/emqx/topic_isolation.conf:/opt/emqx/etc/acl.conf:ro
+      - ./deployments/emqx/certs:/opt/emqx/etc/certs:ro
+      - ./deployments/emqx/auth_bootstrap.csv:/opt/emqx/etc/auth_bootstrap.csv:ro
+    depends_on:
+      - crl-server
+    security_opt:
+      - no-new-privileges:true
+
+  # Serves ONLY the CRL. The directory it serves contains one file; private keys are never mounted.
+  crl-server:
+    image: python:3.12-slim
+    restart: unless-stopped
+    command: ["python3", "-m", "http.server", "8888", "--bind", "0.0.0.0", "--directory", "/srv/crl"]
+    volumes:
+      - ./deployments/emqx/certs/ca.crl:/srv/crl/ca.crl:ro
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      gg_mqtt_net:
+        ipv4_address: 172.30.30.3
+
+networks:
+  gridguard-net: !reset null
+  gg_backend_net:
+    name: gg_backend_net
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.10.0/24
+  gg_db_net:
+    name: gg_db_net
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.20.0/24
+  gg_mqtt_net:
+    name: gg_mqtt_net
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.30.0/24
+  gg_ai_net:
+    name: gg_ai_net
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.40.0/24
+  gg_cache_net:
+    name: gg_cache_net
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.50.0/24

@@ -1,0 +1,54 @@
+# GridGuard - Sprint 6 / Lane 7: network isolation test lab (TEST ONLY, never deploy).
+#
+# Third overlay on top of docker-compose.prod.yml + deployments/networks/docker-compose.security.yml.
+# It keeps the REAL postgres, redis, emqx and crl-server containers and replaces the application images
+# (caddy, web-dashboard, backend, ai-service) with tiny stand-ins that only listen on the real ports.
+# The topology under test (networks, subnets, IPs, published ports, EMQX config) is therefore exactly the
+# production one, but nothing has to be built and no certificate or domain is needed for the web tier.
+#
+# The only host port is EMQX 8883, bound to loopback so the lab is never reachable from the LAN.
+
+services:
+  caddy:
+    image: gridguard-iot-auditor:latest
+    command: ["python3", "-m", "http.server", "80", "--bind", "0.0.0.0", "--directory", "/tmp"]
+    ports: !override []
+    volumes: !reset []
+    environment: !reset {}
+    depends_on: !reset {}
+    restart: "no"
+
+  web-dashboard:
+    image: gridguard-iot-auditor:latest
+    build: !reset null
+    command: ["python3", "-m", "http.server", "3000", "--bind", "0.0.0.0", "--directory", "/tmp"]
+    environment: !reset {}
+    depends_on: !reset {}
+    restart: "no"
+
+  backend:
+    image: gridguard-iot-auditor:latest
+    build: !reset null
+    command: ["python3", "-m", "http.server", "8000", "--bind", "0.0.0.0", "--directory", "/tmp"]
+    env_file: !reset []
+    depends_on: !override
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: "no"
+
+  ai-service:
+    image: gridguard-iot-auditor:latest
+    build: !reset null
+    command: ["python3", "-m", "http.server", "8001", "--bind", "0.0.0.0", "--directory", "/tmp"]
+    env_file: !reset []
+    volumes: !reset []
+    depends_on: !override
+      redis:
+        condition: service_healthy
+    restart: "no"
+
+  emqx:
+    ports: !override
+      - "127.0.0.1:8883:8883"
