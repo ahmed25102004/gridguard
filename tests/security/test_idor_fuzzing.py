@@ -457,8 +457,8 @@ def world():
     db.flush()
     users["eng1"] = add_user("eng1", "Engineer", 1)
     users["eng2"] = add_user("eng2", "Engineer", 2)
-    users["tech_a"] = add_user("tech_a", "Technician")
-    users["tech_b"] = add_user("tech_b", "Technician")
+    users["tech_a"] = add_user("tech_a", "Technician", 1)
+    users["tech_b"] = add_user("tech_b", "Technician", 2) 
 
     assets, orders = {}, {}
     for sid in (1, 2):
@@ -727,4 +727,20 @@ def test_sync_push_cannot_acknowledge_an_alert_of_another_substation(real, world
 def test_sync_push_still_allows_acknowledging_an_alert_in_own_substation(real, world):
     _make_alert(world, "probe-alert-s1", 1, world.a1)
     response = sync_push(real, world.users["eng1"], _alert_mutation("probe-ack-0002", "probe-alert-s1"))
-    assert response.json()["results"][0]["status"] == "APPLIED", response.text    
+    assert response.json()["results"][0]["status"] == "APPLIED", response.text
+
+
+def test_sync_push_user_without_substation_is_denied(real, world):
+    from datetime import datetime, timezone
+    technician_role = world.db.query(Role).filter(Role.name == "Technician").one()
+    user = User(email="orphan@gridguard.io", full_name="orphan", hashed_password="x",
+                role_id=technician_role.id, substation_id=None, is_active=True)
+    world.db.add(user)
+    world.db.commit()
+    orphan = NS(id=user.id, email=user.email, role="Technician")
+    mutation = sync_mutation("probe-nosub-0001", "update", str(world.wo2), {"status": "Completed"})
+    mutation["client_timestamp"] = datetime.now(timezone.utc).isoformat()
+    response = sync_push(real, orphan, mutation)
+    assert response.status_code == 403, response.text
+    world.db.expire_all()
+    assert world.db.get(WorkOrder, world.wo2).status == "Assigned"

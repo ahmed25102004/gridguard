@@ -125,7 +125,10 @@ class SyncService:
                     )
                 effective_substation = user_sub
             else:
-                effective_substation = requested_substation_id
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: account has no assigned substation.",
+                )
 
         technician_id = user.id if role_name == "Technician" else None
         return effective_substation, technician_id
