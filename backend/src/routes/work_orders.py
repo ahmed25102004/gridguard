@@ -1,6 +1,6 @@
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from sqlalchemy.orm import Session
 
 from ..database import get_db
@@ -136,7 +136,7 @@ def list_work_orders(
     description="Fetches full details of a single work order by its unique ID.",
 )
 def get_work_order(
-    work_order_id: int,
+    work_order_id: Annotated[int, Path(ge=1, le=2147483647)],
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):

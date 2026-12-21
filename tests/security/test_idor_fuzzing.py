@@ -512,11 +512,6 @@ def test_fuzzer_finds_no_idor_for_a_technician(real, world):
     assert not report.idor_failed, idor_fuzzer._summary(report)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Finding F-A: an id larger than the database integer range raises an unhandled "
-    "error (HTTP 500). Fix: Path(..., ge=1, le=2147483647) on the id parameters.",
-)
 def test_malformed_ids_never_cause_server_errors(real, world):
     report = idor_fuzzer.IdorFuzzer(real, {"eng1": hdr(world.users["eng1"])}, hdr(world.users["admin"])).run()
     assert not report.robustness_failed, idor_fuzzer._summary(report)
