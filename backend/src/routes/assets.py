@@ -1,5 +1,5 @@
-from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, Query, Request, status
+from typing import Annotated, Any, Dict, List, Optional
+from fastapi import APIRouter, Depends, Path, Query, Request, status
 from sqlalchemy.orm import Session
 
 from ..database import get_db
@@ -243,7 +243,7 @@ def get_assets_in_radius(
     summary="Get single electrical asset by ID",
 )
 def get_asset(
-    id: int,
+    id: Annotated[int, Path(ge=1, le=2147483647)],
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -266,7 +266,7 @@ def get_asset(
     summary="Update electrical asset details",
 )
 def update_asset(
-    id: int,
+    id: Annotated[int, Path(ge=1, le=2147483647)],
     asset_in: AssetUpdate,
     request: Request,
     db: Session = Depends(get_db),
@@ -297,7 +297,7 @@ def update_asset(
     summary="Delete electrical asset record",
 )
 def delete_asset(
-    id: int,
+    id: Annotated[int, Path(ge=1, le=2147483647)],
     request: Request,
     db: Session = Depends(get_db),
     current_user: User = Depends(_require_asset_delete_role),
