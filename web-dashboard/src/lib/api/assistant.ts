@@ -244,3 +244,81 @@ export async function uploadManualPdf(payload: {
     body: form,
   });
 }
+
+export interface SemanticCacheStats {
+  backend: string;
+  similarity_threshold: number;
+  ttl_seconds: number;
+  total_lookups: number;
+  cache_hits: number;
+  cache_misses: number;
+  cache_writes: number;
+  hit_rate: number;
+  entries_stored: number;
+  avg_lookup_ms: number;
+}
+
+export interface CircuitBreakerSnapshot {
+  provider: string;
+  state: "CLOSED" | "OPEN" | "HALF_OPEN";
+  failure_count: number;
+  trip_count: number;
+  last_error?: string | null;
+  recovery_timeout_sec: number;
+}
+
+export interface ProviderObservabilityStats {
+  model: string;
+  requests: number;
+  successes: number;
+  failures: number;
+  circuit_skips: number;
+  avg_latency_ms: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  circuit_breaker: CircuitBreakerSnapshot;
+}
+
+export interface FallbackEventItem {
+  timestamp: string;
+  from_provider: string;
+  to_provider: string;
+  reason: string;
+  status_code?: number | null;
+  switchover_ms: number;
+}
+
+export interface ProviderInvocationItem {
+  timestamp: string;
+  provider: string;
+  model: string;
+  success: boolean;
+  latency_ms: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  status_code?: number | null;
+  error?: string | null;
+}
+
+export interface RagObservabilityDashboard {
+  service: string;
+  cache_enabled: boolean;
+  telemetry_backend?: string;
+  semantic_cache: SemanticCacheStats;
+  llm_providers: Record<string, ProviderObservabilityStats>;
+  total_fallback_events: number;
+  recent_fallbacks: FallbackEventItem[];
+  recent_invocations: ProviderInvocationItem[];
+}
+
+export async function fetchRagObservability(): Promise<RagObservabilityDashboard> {
+  return apiFetch<RagObservabilityDashboard>("/api/v1/ai/assistant/observability");
+}
+
+export async function clearRagCache(): Promise<{ status: string; entries_removed: number }> {
+  return apiFetch<{ status: string; entries_removed: number }>("/api/v1/ai/assistant/cache", {
+    method: "DELETE",
+  });
+}

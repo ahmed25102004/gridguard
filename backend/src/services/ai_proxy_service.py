@@ -649,3 +649,71 @@ class AIProxyService:
             tables_extracted=int(payload.get("tables_extracted", 0)),
             message=str(payload.get("message", "Manual indexed successfully.")),
         )
+
+    async def get_rag_observability(self) -> Dict[str, Any]:
+        """Fetch live Semantic Cache & Multi-Provider LLM observability metrics from AI microservice."""
+        target_url = f"{self.ai_service_url}/rag/observability"
+        timeout_cfg = httpx.Timeout(self.timeout_seconds)
+        try:
+            if self._injected_client is not None:
+                response = await asyncio.wait_for(
+                    self._injected_client.get(target_url, timeout=timeout_cfg),
+                    timeout=self.timeout_seconds,
+                )
+            else:
+                async with httpx.AsyncClient(timeout=timeout_cfg, trust_env=False) as client:
+                    response = await asyncio.wait_for(
+                        client.get(target_url),
+                        timeout=self.timeout_seconds,
+                    )
+        except (httpx.TimeoutException, asyncio.TimeoutError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="Timed out fetching RAG observability metrics from AI microservice.",
+            ) from exc
+        except httpx.RequestError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="AI microservice is currently unreachable for observability telemetry.",
+            ) from exc
+
+        if response.status_code >= 400:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"AI microservice returned error ({response.status_code}) for observability.",
+            )
+        return response.json()
+
+    async def clear_rag_cache(self) -> Dict[str, Any]:
+        """Invalidate semantic query cache entries in the AI microservice."""
+        target_url = f"{self.ai_service_url}/rag/cache"
+        timeout_cfg = httpx.Timeout(self.timeout_seconds)
+        try:
+            if self._injected_client is not None:
+                response = await asyncio.wait_for(
+                    self._injected_client.delete(target_url, timeout=timeout_cfg),
+                    timeout=self.timeout_seconds,
+                )
+            else:
+                async with httpx.AsyncClient(timeout=timeout_cfg, trust_env=False) as client:
+                    response = await asyncio.wait_for(
+                        client.delete(target_url),
+                        timeout=self.timeout_seconds,
+                    )
+        except (httpx.TimeoutException, asyncio.TimeoutError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="Timed out clearing RAG semantic cache.",
+            ) from exc
+        except httpx.RequestError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="AI microservice is currently unreachable.",
+            ) from exc
+
+        if response.status_code >= 400:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"AI microservice returned error ({response.status_code}) while clearing cache.",
+            )
+        return response.json()

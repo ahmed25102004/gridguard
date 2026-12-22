@@ -266,6 +266,47 @@ async def upload_and_ingest_manual(
 
 
 @router.get(
+    "/observability",
+    summary="RAG Semantic Cache & Multi-Provider LLM Observability Dashboard",
+    description="Returns live Redis semantic cache hit rate, provider latency, token consumption, circuit breaker states, and fallback events.",
+)
+async def get_rag_observability_metrics(
+    current_user: User = Depends(require_assistant_access),
+    proxy_service: AIProxyService = Depends(get_ai_proxy_service),
+):
+    return await proxy_service.get_rag_observability()
+
+
+@router.delete(
+    "/cache",
+    summary="Clear RAG Semantic Query Cache (Admin/Engineer)",
+    description="Invalidates cached semantic query embeddings and responses in the AI microservice.",
+)
+async def clear_rag_semantic_cache(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_assistant_access),
+    proxy_service: AIProxyService = Depends(get_ai_proxy_service),
+):
+    role_name = getattr(current_user.role, "name", None)
+    if role_name not in {"Admin", "SuperAdmin", "Engineer"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: Clearing RAG semantic cache requires Engineer or Admin role.",
+        )
+    result = await proxy_service.clear_rag_cache()
+    record_audit_event(
+        db,
+        user_id=current_user.id,
+        action_type="RAG_CACHE_CLEARED",
+        ip_address=extract_client_ip(request),
+        after_values=result,
+        details=f"Cleared RAG semantic cache ({result.get('entries_removed', 0)} entries removed)",
+    )
+    return result
+
+
+@router.get(
     "/manuals/{document_name}",
     summary="Fetch Cited Equipment Manual PDF",
     description="Serves an archived OEM manual PDF for the embedded CitationBadge viewer modal.",
