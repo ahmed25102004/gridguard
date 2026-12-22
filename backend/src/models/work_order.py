@@ -1,6 +1,6 @@
 from datetime import datetime
 from enum import Enum
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, List, Optional
 from sqlalchemy import (
     DateTime,
     ForeignKey,
@@ -15,6 +15,7 @@ from ..database import Base
 
 if TYPE_CHECKING:
     from .asset import Asset
+    from .media_attachment import MediaAttachment
     from .user import User
     from .substation import Substation
 
@@ -147,6 +148,12 @@ class WorkOrder(Base):
     )
     substation: Mapped[Optional["Substation"]] = relationship(
         "Substation",
+        lazy="selectin",
+    )
+    attachments: Mapped[List["MediaAttachment"]] = relationship(
+        "MediaAttachment",
+        back_populates="work_order",
+        cascade="all, delete-orphan",
         lazy="selectin",
     )
 
