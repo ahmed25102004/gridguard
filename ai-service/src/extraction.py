@@ -3,6 +3,8 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 import pymupdf
 
+from .rag.vision_ocr import extract_image_table_fallback, page_needs_vision_ocr
+
 
 _KNOWN_MANUFACTURER_PATTERNS: List[Tuple[re.Pattern, str]] = [
     (re.compile(r"\braychem\s+rpg(?:\s*\(p\)\s*ltd\.?)?\b", re.IGNORECASE), "Raychem RPG"),
@@ -306,6 +308,22 @@ def extract_page_content_and_media(
             image_urls.append(f"/images/{manual_id.strip()}/{diag_filename}")
     except Exception:
         pass
+
+    # C. Vision / OCR fallback when the page has raster images (e.g. scanned torque table)
+    #    but PyMuPDF TableFinder extracted zero vector tables.
+    if page_needs_vision_ocr(raw_text, len(tables_markdown), len(image_urls)):
+        try:
+            page_png = page.get_pixmap(dpi=180).tobytes("png")
+            extracted_block, method = extract_image_table_fallback(
+                page_png,
+                page_num=page_num,
+                printed_page=printed_page,
+                section_title=section_title,
+            )
+            if extracted_block:
+                tables_markdown.append(extracted_block)
+        except Exception:
+            pass
 
     # 4. Integrate structured tables into text for RAG indexing
     if tables_markdown:

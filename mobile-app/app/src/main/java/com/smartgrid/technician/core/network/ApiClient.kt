@@ -3,8 +3,13 @@ package com.smartgrid.technician.core.network
 import com.smartgrid.technician.core.network.models.AssetDto
 import com.smartgrid.technician.core.network.models.LoginRequest
 import com.smartgrid.technician.core.network.models.LoginResponse
+import com.smartgrid.technician.core.network.models.MediaAttachmentDto
+import com.smartgrid.technician.core.network.models.PresignedUploadRequestDto
+import com.smartgrid.technician.core.network.models.PresignedUploadResponseDto
 import com.smartgrid.technician.core.network.models.RefreshTokenRequest
 import com.smartgrid.technician.core.network.models.UserDto
+import com.smartgrid.technician.core.network.models.WorkOrderAttachmentLinkRequestDto
+import com.smartgrid.technician.core.network.models.WorkOrderAttachmentListDto
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -47,6 +52,22 @@ interface ApiService {
     suspend fun getAssetById(
         @Path("id") id: String
     ): retrofit2.Response<AssetDto>
+
+    @POST(ApiConfig.ENDPOINT_MEDIA_PRESIGNED_UPLOAD)
+    suspend fun requestPresignedUpload(
+        @Body request: PresignedUploadRequestDto
+    ): retrofit2.Response<PresignedUploadResponseDto>
+
+    @POST("${ApiConfig.ENDPOINT_WORK_ORDERS}/{work_order_id}/attachments")
+    suspend fun linkWorkOrderAttachment(
+        @Path("work_order_id") workOrderId: Int,
+        @Body request: WorkOrderAttachmentLinkRequestDto
+    ): retrofit2.Response<MediaAttachmentDto>
+
+    @GET("${ApiConfig.ENDPOINT_WORK_ORDERS}/{work_order_id}/attachments")
+    suspend fun listWorkOrderAttachments(
+        @Path("work_order_id") workOrderId: Int
+    ): retrofit2.Response<WorkOrderAttachmentListDto>
 }
 
 /**

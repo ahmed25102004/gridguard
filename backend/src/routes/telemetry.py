@@ -1,8 +1,9 @@
 import asyncio
+from datetime import datetime, timezone
 import hmac
 import json
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import (
     APIRouter,
@@ -22,8 +23,10 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..helpers.auth import decode_token, get_current_user
+from ..models.device_credential import DeviceCredential
 from ..models.telemetry import TelemetryAlert, TelemetryReading
 from ..models.user import User
+from .devices import hash_device_token
 from ..schemas.telemetry import (
     TelemetryAlertAckRequest,
     TelemetryAlertResponse,
@@ -50,22 +53,47 @@ def _require_ingest_auth(
     authorization: Optional[str] = Header(default=None),
     x_device_key: Optional[str] = Header(default=None, alias="X-Device-Key"),
     db: Session = Depends(get_db),
-) -> Optional[User]:
+) -> Tuple[Optional[User], Optional[DeviceCredential]]:
     """
-    Allows hardware ingestion via either:
+    Allows hardware ingestion via:
       1) Authenticated operator JWT (`Authorization: Bearer <token>`), OR
-      2) Valid edge device key (`X-Device-Key`).
-    Strictly rejects unauthenticated calls with HTTP 401.
+      2) Active per-device revocable token (`X-Device-Key` matched via SHA-256), OR
+      3) Legacy master device key (`GRIDGUARD_DEVICE_KEY`) unless disabled.
+    Strictly rejects revoked or invalid keys with HTTP 401.
     """
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization[7:].strip()
         if token:
-            return get_current_user(token=token, db=db)
+            return get_current_user(token=token, db=db), None
 
     if x_device_key:
+        raw_key = x_device_key.strip()
+        # 1. Check per-device revocable credential table first
+        key_hash = hash_device_token(raw_key)
+        device = (
+            db.query(DeviceCredential)
+            .filter(DeviceCredential.key_hash == key_hash)
+            .first()
+        )
+        if device is not None:
+            if not device.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail=f"Device credential '{device.device_id}' has been revoked.",
+                )
+            device.last_seen_at = datetime.now(timezone.utc)
+            db.commit()
+            return None, device
+
+        # 2. Fallback to configured master device key if allowed
+        allow_legacy = os.getenv("ALLOW_LEGACY_MASTER_DEVICE_KEY", "true").lower() in {
+            "1",
+            "true",
+            "yes",
+        }
         expected = _get_configured_device_key()
-        if expected and hmac.compare_digest(x_device_key.strip(), expected):
-            return None
+        if allow_legacy and expected and hmac.compare_digest(raw_key, expected):
+            return None, None
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -120,18 +148,27 @@ def _parse_json_readings_payload(raw_data: Any) -> List[TelemetryReadingIn]:
 def ingest_telemetry_json(
     payload: Any = Body(...),
     db: Session = Depends(get_db),
-    current_user: Optional[User] = Depends(_require_ingest_auth),
+    ingest_principal: Tuple[Optional[User], Optional[DeviceCredential]] = Depends(_require_ingest_auth),
 ) -> TelemetryIngestResponse:
     """
     Accepts a single JSON sensor reading, a JSON array of readings, or {"readings": [...]}.
-    Compatible with ESP32 PZEM-004T/DS18B20 firmware and IoT simulator JSON formats.
+    Compatible with ESP32 PZEM-004T/DS18B20 firmware and industrial Edge Gateway JSON formats.
     """
+    current_user, device_cred = ingest_principal
     items = _parse_json_readings_payload(payload)
-    scope = _get_user_substation_scope(current_user) if current_user else None
+    if current_user is not None:
+        scope = _get_user_substation_scope(current_user)
+        default_source = "http_json"
+    elif device_cred is not None:
+        scope = device_cred.substation_id
+        default_source = f"device:{device_cred.device_id}"[:40]
+    else:
+        scope = None
+        default_source = "esp32_http"
     return TelemetryService.ingest_readings(
         db,
         items,
-        default_source="esp32_http" if current_user is None else "http_json",
+        default_source=default_source,
         scoped_substation_id=scope,
     )
 

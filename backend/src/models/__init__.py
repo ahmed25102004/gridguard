@@ -3,6 +3,8 @@ from .alert import Alert, AlertPayload, AlertRecord, AlertRuleLimit, AlertSeveri
 from .asset import Asset, AssetStatus, AssetType
 from .audit_log import AuditLog
 from .chat_session import ChatSession
+from .data_import import ImportBatch
+from .device_credential import DeviceCredential
 from .location import Location
 from .media_attachment import MediaAttachment
 from .qa_log import QALog
@@ -39,6 +41,8 @@ __all__ = [
     "WorkOrderPriority",
     "WorkOrderStatus",
     "MediaAttachment",
+    "ImportBatch",
+    "DeviceCredential",
     "ChatSession",
     "QALog",
     "TelemetryReading",

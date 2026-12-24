@@ -3,6 +3,7 @@ import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
+from backend.src.middleware.rate_limiter import RateLimitMiddleware
 from backend.src.middleware.security_headers import SecurityHeadersMiddleware
 
 from .database import Base, engine
@@ -10,6 +11,8 @@ from .routes.ai_assistant import router as ai_assistant_router
 from .routes.assets import router as assets_router
 from .routes.audit_logs import router as audit_logs_router
 from .routes.auth import router as auth_router
+from .routes.data_import import router as data_import_router
+from .routes.devices import router as devices_router
 from .routes.media import router as media_router
 from .routes.substations import router as substations_router
 from .routes.sync import router as sync_router
@@ -119,6 +122,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(RateLimitMiddleware)
 # Compress sync delta pulls/pushes and large GIS asset payloads for mobile network resilience
 app.add_middleware(GZipMiddleware, minimum_size=256)
 
@@ -150,6 +154,8 @@ app.include_router(assets_router)
 # Mount work orders & dispatch route handlers
 app.include_router(work_orders_router)
 app.include_router(media_router)
+app.include_router(data_import_router)
+app.include_router(devices_router)
 
 # Mount Audit Logs & AI Maintenance Assistant endpoints
 app.include_router(audit_logs_router)

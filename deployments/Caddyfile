@@ -43,3 +43,21 @@ api.gridpulseintelligence.tech {
         flush_interval -1
     }
 }
+
+storage.gridpulseintelligence.tech {
+    # Direct browser & mobile pre-signed PUT/GET uploads to MinIO (10MB attachment cap + overhead)
+    request_body {
+        max_size 15MB
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        Access-Control-Allow-Origin "https://gridpulseintelligence.tech"
+        Access-Control-Allow-Methods "GET, PUT, HEAD, OPTIONS"
+        Access-Control-Allow-Headers "Content-Type, Content-Length, Authorization, X-Amz-Date, X-Amz-Security-Token"
+        -Server
+    }
+
+    reverse_proxy minio:9000
+}

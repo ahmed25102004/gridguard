@@ -43,6 +43,11 @@ object ApiConfig {
     const val ENDPOINT_REFRESH = "auth/refresh"
     const val ENDPOINT_PROFILE = "auth/me"
 
-    // Asset Endpoints
+    // Asset, Work Order, Sync & Media Endpoints
     const val ENDPOINT_ASSETS = "assets"
+    const val ENDPOINT_WORK_ORDERS = "work-orders"
+    const val ENDPOINT_MEDIA_PRESIGNED_UPLOAD = "media/presigned-upload"
+    const val ENDPOINT_MEDIA_DOWNLOAD_URL = "media/{file_id}/download-url"
+    const val ENDPOINT_SYNC_PULL = "sync/pull"
+    const val ENDPOINT_SYNC_PUSH = "sync/push"
 }
