@@ -4,6 +4,7 @@ from .asset import Asset, AssetStatus, AssetType
 from .audit_log import AuditLog
 from .chat_session import ChatSession
 from .location import Location
+from .media_attachment import MediaAttachment
 from .qa_log import QALog
 from .role import Permission, Role, role_permissions
 from .substation import Feeder, Substation
@@ -37,6 +38,7 @@ __all__ = [
     "WorkOrder",
     "WorkOrderPriority",
     "WorkOrderStatus",
+    "MediaAttachment",
     "ChatSession",
     "QALog",
     "TelemetryReading",

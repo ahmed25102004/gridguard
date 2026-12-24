@@ -10,6 +10,7 @@ from .routes.ai_assistant import router as ai_assistant_router
 from .routes.assets import router as assets_router
 from .routes.audit_logs import router as audit_logs_router
 from .routes.auth import router as auth_router
+from .routes.media import router as media_router
 from .routes.substations import router as substations_router
 from .routes.sync import router as sync_router
 from .routes.telemetry import router as telemetry_router
@@ -148,6 +149,7 @@ app.include_router(assets_router)
 
 # Mount work orders & dispatch route handlers
 app.include_router(work_orders_router)
+app.include_router(media_router)
 
 # Mount Audit Logs & AI Maintenance Assistant endpoints
 app.include_router(audit_logs_router)
