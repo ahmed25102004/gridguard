@@ -13,6 +13,7 @@ Chains Google Gemini -> OpenAI GPT-4o -> Local Ollama (Llama 3) with:
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import threading
@@ -579,6 +580,8 @@ class MultiProviderFallbackHandler:
         failure_threshold: int = 1,
         recovery_timeout_sec: float = 30.0,
         max_event_history: int = 500,
+        redis_client: Optional[Any] = None,
+        redis_key_prefix: str = "gridguard:rag_obs",
     ) -> None:
         self.providers: List[BaseLLMProvider] = (
             list(providers)
@@ -595,8 +598,11 @@ class MultiProviderFallbackHandler:
         }
 
         self._lock = threading.RLock()
-        self._telemetry: Deque[ProviderTelemetryEvent] = deque(maxlen=max_event_history)
-        self._fallbacks: Deque[FallbackEvent] = deque(maxlen=max_event_history)
+        self._max_event_history = max(10, int(max_event_history))
+        self._redis = redis_client
+        self._redis_key_prefix = redis_key_prefix
+        self._telemetry: Deque[ProviderTelemetryEvent] = deque(maxlen=self._max_event_history)
+        self._fallbacks: Deque[FallbackEvent] = deque(maxlen=self._max_event_history)
         self._provider_stats: Dict[str, Dict[str, Any]] = {
             p.name: {
                 "model": p.model,
@@ -614,6 +620,17 @@ class MultiProviderFallbackHandler:
 
     def has_configured_provider(self) -> bool:
         return any(p.is_configured() for p in self.providers)
+
+    def _persist_redis_event(self, list_suffix: str, payload: Dict[str, Any]) -> None:
+        """Best-effort persistence of observability events into Redis (never blocks failover)."""
+        if self._redis is None:
+            return
+        try:
+            key = f"{self._redis_key_prefix}:{list_suffix}"
+            self._redis.lpush(key, json.dumps(payload, ensure_ascii=False))
+            self._redis.ltrim(key, 0, self._max_event_history - 1)
+        except Exception as exc:
+            logger.debug("Redis observability persistence skipped: %s", exc)
 
     def _record_attempt(self, event: ProviderTelemetryEvent) -> None:
         with self._lock:
@@ -641,10 +658,12 @@ class MultiProviderFallbackHandler:
                 st["total_tokens"] += event.total_tokens
             else:
                 st["failures"] += 1
+        self._persist_redis_event("invocations", asdict(event))
 
     def _record_fallback(self, event: FallbackEvent) -> None:
         with self._lock:
             self._fallbacks.append(event)
+        self._persist_redis_event("fallbacks", asdict(event))
         logger.warning(
             "LLM Fallback: %s -> %s (status=%s, switchover=%.2fms) | reason=%s",
             event.from_provider,
@@ -815,6 +834,7 @@ class MultiProviderFallbackHandler:
                 }
 
             return {
+                "telemetry_backend": "redis" if self._redis is not None else "memory",
                 "providers": providers_summary,
                 "total_fallback_events": len(self._fallbacks),
                 "recent_fallbacks": [asdict(ev) for ev in list(self._fallbacks)[-20:]],

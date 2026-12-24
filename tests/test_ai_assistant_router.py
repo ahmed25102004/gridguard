@@ -626,3 +626,45 @@ def test_multi_chat_sessions_create_append_rename_delete_and_user_isolation(db_s
         assert db.query(QALog).filter(QALog.session_id == sid1).count() == 0
     finally:
         app.dependency_overrides.clear()
+
+
+def test_rag_observability_and_cache_clear_proxy_rbac(db_session):
+    """Verify GET /observability (all assistant roles) and DELETE /cache (Admin/Engineer only)."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/rag/observability"):
+            return httpx.Response(
+                200,
+                json={
+                    "service": "GridGuard AI Service",
+                    "cache_enabled": True,
+                    "telemetry_backend": "redis",
+                    "semantic_cache": {"backend": "redis", "hit_rate": 0.75, "cache_hits": 3, "cache_misses": 1},
+                    "llm_providers": {"gemini": {"requests": 4, "successes": 4}},
+                    "total_fallback_events": 0,
+                    "recent_fallbacks": [],
+                    "recent_invocations": [],
+                },
+            )
+        if request.url.path.endswith("/rag/cache") and request.method == "DELETE":
+            return httpx.Response(200, json={"status": "cleared", "entries_removed": 5})
+        return httpx.Response(404)
+
+    client = _make_client(db_session, httpx.MockTransport(handler))
+    try:
+        tech = db_session["technician"]
+        eng = db_session["engineer"]
+        viewer = db_session["viewer"]
+
+        # Technician & Engineer can read observability; Viewer is forbidden
+        assert client.get("/api/v1/ai/assistant/observability", headers=_auth_header(viewer)).status_code == 403
+        obs_resp = client.get("/api/v1/ai/assistant/observability", headers=_auth_header(tech))
+        assert obs_resp.status_code == 200
+        assert obs_resp.json()["semantic_cache"]["hit_rate"] == 0.75
+
+        # Technician cannot clear semantic cache; Engineer can
+        assert client.delete("/api/v1/ai/assistant/cache", headers=_auth_header(tech)).status_code == 403
+        clr_resp = client.delete("/api/v1/ai/assistant/cache", headers=_auth_header(eng))
+        assert clr_resp.status_code == 200
+        assert clr_resp.json()["entries_removed"] == 5
+    finally:
+        app.dependency_overrides.clear()
