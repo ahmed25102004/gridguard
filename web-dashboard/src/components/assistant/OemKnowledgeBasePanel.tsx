@@ -7,10 +7,12 @@ import {
   CheckCircle2,
   FileUp,
   RefreshCw,
+  Trash2,
   Upload,
   X,
 } from "lucide-react";
 import {
+  deleteManual,
   getManualIngestionJob,
   listManuals,
   ManualCatalogEntry,
@@ -50,6 +52,8 @@ export function OemKnowledgeBasePanel({
   const [uploadSuccess, setUploadSuccess] = useState<ManualIngestResult | null>(
     null
   );
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const canUpload =
     !userRole || ["Admin", "SuperAdmin", "Engineer"].includes(userRole);
@@ -176,6 +180,26 @@ export function OemKnowledgeBasePanel({
     }
   };
 
+  const handleDeleteManual = async (targetManualId: string) => {
+    setDeletingId(targetManualId);
+    setError(null);
+    try {
+      await deleteManual(targetManualId);
+      setConfirmDeleteId(null);
+      await loadCatalog();
+    } catch (err: unknown) {
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : err instanceof Error
+            ? err.message
+            : `Failed to delete manual '${targetManualId}'.`
+      );
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   return (
     <div
       data-testid="oem-kbase-panel"
@@ -291,7 +315,7 @@ export function OemKnowledgeBasePanel({
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-[#E5EBF3]">
+              <div className="pt-2 border-t border-[#E5EBF3] flex items-center justify-between gap-2">
                 <CitationBadge
                   theme="light"
                   citation={{
@@ -305,6 +329,40 @@ export function OemKnowledgeBasePanel({
                     images: [],
                   }}
                 />
+                {canUpload && (
+                  confirmDeleteId === m.manual_id ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={deletingId === m.manual_id}
+                        onClick={() => void handleDeleteManual(m.manual_id)}
+                        data-testid={`confirm-delete-manual-${m.manual_id}`}
+                        className="px-2 py-1 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        {deletingId === m.manual_id ? "Deleting..." : "Confirm"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deletingId === m.manual_id}
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-2 py-1 rounded-lg border border-[#DCE3EC] bg-white text-[#526174] text-[10px] font-bold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(m.manual_id)}
+                      data-testid={`delete-manual-${m.manual_id}`}
+                      title={`Delete manual ${m.manual_id}`}
+                      aria-label={`Delete manual ${m.manual_id}`}
+                      className="p-1.5 rounded-lg text-[#DC2626] hover:bg-[#FEE2E2] transition cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )
+                )}
               </div>
             </div>
           ))}

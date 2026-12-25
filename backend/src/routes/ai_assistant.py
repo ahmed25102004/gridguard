@@ -395,6 +395,36 @@ async def clear_rag_semantic_cache(
     return result
 
 
+@router.delete(
+    "/manuals/{manual_id}",
+    summary="Delete an Indexed OEM PDF Manual (Admin/Engineer)",
+    description="Removes all vector chunks, BM25 index entries, registry state, archived PDF, and unlinks any assets bound to this manual_id.",
+)
+async def delete_oem_manual(
+    manual_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_assistant_access),
+    proxy_service: AIProxyService = Depends(get_ai_proxy_service),
+):
+    role_name = getattr(current_user.role, "name", None)
+    if role_name not in {"Admin", "SuperAdmin", "Engineer"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: Deleting OEM manuals requires Engineer or Admin role.",
+        )
+    result = await proxy_service.delete_manual(manual_id, db)
+    record_audit_event(
+        db,
+        user_id=current_user.id,
+        action_type="MANUAL_DELETE",
+        ip_address=extract_client_ip(request),
+        after_values=result,
+        details=f"Deleted OEM manual '{manual_id}' (unlinked {result.get('unlinked_assets', 0)} asset(s))",
+    )
+    return result
+
+
 @router.get(
     "/manuals/{document_name}",
     summary="Fetch Cited Equipment Manual PDF",

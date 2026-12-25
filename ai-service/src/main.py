@@ -1177,43 +1177,80 @@ def delete_manual_endpoint(manual_id: str):
     """
     Delete all vector records associated with a manual ID and remove the archived file.
     """
+    clean_mid = manual_id.strip()
+    if not clean_mid or "/" in clean_mid or "\\" in clean_mid or ".." in clean_mid:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid manual_id.",
+        )
+
     vstore = get_vector_store()
-    vstore.delete_manual(manual_id)
-    get_ingestion_registry(vstore).delete_manual(manual_id)
+    reg = get_ingestion_registry(vstore)
+    existing_rec = reg.get_manual(clean_mid)
+
+    target_filenames: set[str] = set()
+    if existing_rec and existing_rec.get("document_name"):
+        doc_lower = str(existing_rec["document_name"]).strip().lower()
+        if doc_lower:
+            target_filenames.add(doc_lower)
+            target_filenames.add(f"{clean_mid.lower()}_{doc_lower}")
+
+    vstore.delete_manual(clean_mid)
+    reg.delete_manual(clean_mid)
     _sync_rag_runtime(vstore, force=True)
     get_llm_router().invalidate_cache()
 
-    # Clean up physical catalog PDF file and metadata entry from manuals directory
+    # Clean up physical catalog PDF file (root or subfolders) and metadata entry from manuals directory
+    deleted_files: List[str] = []
     if os.path.exists(settings.MANUALS_DIR):
-        for f_name in os.listdir(settings.MANUALS_DIR):
-            if f_name.startswith(f"{manual_id.strip()}_"):
-                try:
-                    os.remove(os.path.join(settings.MANUALS_DIR, f_name))
-                except OSError:
-                    pass
         catalog_path = os.path.join(settings.MANUALS_DIR, "oem_catalog.json")
         if os.path.isfile(catalog_path):
             try:
                 with open(catalog_path, "r", encoding="utf-8") as cf:
                     loaded = json.load(cf)
                 if isinstance(loaded, dict) and isinstance(loaded.get("oems"), list):
-                    loaded["oems"] = [
-                        item
-                        for item in loaded["oems"]
-                        if str(item.get("manual_id") or "").upper() != manual_id.strip().upper()
-                    ]
+                    kept = []
+                    for item in loaded["oems"]:
+                        if str(item.get("manual_id") or "").upper() == clean_mid.upper():
+                            for k in ("file_name", "document_name"):
+                                if item.get(k):
+                                    target_filenames.add(str(item[k]).lower())
+                        else:
+                            kept.append(item)
+                    loaded["oems"] = kept
                     with open(catalog_path, "w", encoding="utf-8") as cf:
                         json.dump(loaded, cf, indent=2, ensure_ascii=False)
             except Exception:
                 pass
 
+        mid_lower = clean_mid.lower()
+        mid_underscored = mid_lower.replace("-", "_")
+        for root, _dirs, files in os.walk(settings.MANUALS_DIR):
+            for f_name in files:
+                fl = f_name.lower()
+                if not fl.endswith(".pdf"):
+                    continue
+                if (
+                    fl.startswith(f"{mid_lower}_")
+                    or fl == f"{mid_lower}.pdf"
+                    or fl.startswith(f"{mid_underscored}_")
+                    or fl == f"{mid_underscored}.pdf"
+                    or fl in target_filenames
+                ):
+                    try:
+                        os.remove(os.path.join(root, f_name))
+                        deleted_files.append(f_name)
+                    except OSError:
+                        pass
+
     # Clean up extracted diagrams and images for this manual
-    manual_img_dir = os.path.join(settings.IMAGES_DIR, manual_id.strip())
+    manual_img_dir = os.path.join(settings.IMAGES_DIR, clean_mid)
     if os.path.exists(manual_img_dir):
         shutil.rmtree(manual_img_dir, ignore_errors=True)
 
     return {
         "status": "success",
-        "manual_id": manual_id,
-        "message": f"All vectors and archived files for manual '{manual_id}' have been removed.",
+        "manual_id": clean_mid,
+        "deleted_files": deleted_files,
+        "message": f"All vectors and archived files for manual '{clean_mid}' have been removed.",
     }

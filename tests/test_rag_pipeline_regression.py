@@ -464,3 +464,56 @@ def test_11_telemetry_physics_sanity_check_flags_inconsistent_current():
         telemetry={"current_a": 402.0, "load_percent": 92.0, "temperature_c": 78.0},
     )
     assert clean == []
+
+
+# -----------------------------------------------------------------------------
+# Bonus Test 12: Delete Manual cleanly removes vectors, registry, catalog & subfolder PDFs
+# -----------------------------------------------------------------------------
+def test_12_delete_manual_removes_vectors_registry_and_archived_pdfs(isolated_ai_client):
+    import json
+    from src.config import settings
+
+    client, vstore = isolated_ai_client
+    pdf = _sample_transformer_pdf()
+
+    # 1. Ingest a manual -> creates vectors, registry record, archived PDF, and catalog entry
+    r = client.post(
+        "/ingest/manual",
+        data={"manual_id": "DEL-TRAFO-01", "manufacturer": "Raychem RPG", "asset_type": "Transformer"},
+        files={"file": ("raychem_del.pdf", pdf, "application/pdf")},
+    )
+    assert r.status_code == 201
+    assert vstore.count() > 0
+
+    # Also place a subfolder copy with underscore naming to verify recursive subfolder cleanup
+    sub_dir = Path(settings.MANUALS_DIR) / "Raychem"
+    sub_dir.mkdir(parents=True, exist_ok=True)
+    sub_pdf = sub_dir / "DEL_TRAFO_01_legacy.pdf"
+    sub_pdf.write_bytes(pdf)
+    root_pdf = Path(settings.MANUALS_DIR) / "DEL-TRAFO-01_raychem_del.pdf"
+    assert root_pdf.is_file()
+
+    # 2. Delete the manual
+    del_resp = client.delete("/manual/DEL-TRAFO-01")
+    assert del_resp.status_code == 200
+    body = del_resp.json()
+    assert body["status"] == "success"
+    assert body["manual_id"] == "DEL-TRAFO-01"
+    assert "DEL-TRAFO-01_raychem_del.pdf" in body["deleted_files"]
+    assert "DEL_TRAFO_01_legacy.pdf" in body["deleted_files"]
+
+    # 3. Verify ChromaDB chunks, SQLite registry, archived PDFs (root + subfolder), and catalog are clean
+    assert vstore.count() == 0
+    assert not root_pdf.exists()
+    assert not sub_pdf.exists()
+
+    health = client.get("/rag/health").json()
+    assert all(m["manual_id"] != "DEL-TRAFO-01" for m in health["manuals"])
+
+    catalog_path = Path(settings.MANUALS_DIR) / "oem_catalog.json"
+    if catalog_path.is_file():
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+        assert all(
+            str(item.get("manual_id") or "").upper() != "DEL-TRAFO-01"
+            for item in catalog.get("oems", [])
+        )

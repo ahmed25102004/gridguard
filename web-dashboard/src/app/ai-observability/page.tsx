@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import {
   clearRagCache,
+  deleteManual,
   fetchRagHealth,
   fetchRagObservability,
   linkAssetManual,
@@ -595,7 +596,8 @@ export default function AiObservabilityPage() {
                   <th className="py-2 pr-3">Pages</th>
                   <th className="py-2 pr-3">Chunks (Embedded)</th>
                   <th className="py-2 pr-3">Linked Assets</th>
-                  <th className="py-2">Last Error</th>
+                  <th className="py-2 pr-3">Last Error</th>
+                  {canClearCache && <th className="py-2 text-right">Action</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EDF2F7]">
@@ -626,9 +628,29 @@ export default function AiObservabilityPage() {
                         ? m.linked_assets.map((a) => a.asset_id).join(", ")
                         : "—"}
                     </td>
-                    <td className="py-2 text-red-600 max-w-[200px] truncate">
+                    <td className="py-2 pr-3 text-red-600 max-w-[200px] truncate">
                       {m.last_error || "—"}
                     </td>
+                    {canClearCache && (
+                      <td className="py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!window.confirm(`Delete manual '${m.manual_id}' and all its indexed chunks?`)) return;
+                            try {
+                              await deleteManual(m.manual_id);
+                              setBannerMsg(`Deleted manual '${m.manual_id}'.`);
+                              await loadMetrics(true);
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : "Delete failed");
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 text-[11px] font-bold cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" /> Delete
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

@@ -854,6 +854,47 @@ class AIProxyService:
             health["status"] = "degraded"
         return health
 
+    async def delete_manual(self, manual_id: str, db: Session) -> Dict[str, Any]:
+        """Delete an indexed OEM manual from AI microservice (ChromaDB, registry, files) and unlink assets."""
+        clean_id = manual_id.strip()
+        if not clean_id or "/" in clean_id or "\\" in clean_id or ".." in clean_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid manual_id.",
+            )
+
+        target_url = f"{self.ai_service_url}/manual/{clean_id}"
+        timeout_cfg = httpx.Timeout(20.0)
+        try:
+            if self._injected_client is not None:
+                response = await self._injected_client.delete(target_url, timeout=timeout_cfg)
+            else:
+                async with httpx.AsyncClient(timeout=timeout_cfg, trust_env=False) as client:
+                    response = await client.delete(target_url)
+        except httpx.RequestError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="AI microservice is unreachable while deleting manual.",
+            ) from exc
+
+        if response.status_code >= 400:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"AI microservice failed to delete manual '{clean_id}' ({response.status_code}).",
+            )
+
+        # Unlink any assets pointing to this deleted manual_id
+        unlinked_count = (
+            db.query(Asset)
+            .filter(Asset.linked_manual_id == clean_id)
+            .update({Asset.linked_manual_id: None}, synchronize_session=False)
+        )
+        db.commit()
+
+        payload = response.json()
+        payload["unlinked_assets"] = unlinked_count
+        return payload
+
     async def get_rag_observability(self) -> Dict[str, Any]:
         """Fetch live Semantic Cache & Multi-Provider LLM observability metrics from AI microservice."""
         target_url = f"{self.ai_service_url}/rag/observability"

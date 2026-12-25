@@ -418,6 +418,14 @@ export async function fetchRagHealth(): Promise<RagHealthReport> {
   return apiFetch<RagHealthReport>("/api/v1/ai/assistant/rag-health");
 }
 
+export async function deleteManual(
+  manualId: string
+): Promise<{ status: string; manual_id: string; unlinked_assets?: number; message: string }> {
+  return apiFetch(`/api/v1/ai/assistant/manuals/${encodeURIComponent(manualId)}`, {
+    method: "DELETE",
+  });
+}
+
 export async function linkAssetManual(
   assetId: number,
   manualId: string | null
