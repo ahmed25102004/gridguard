@@ -18,8 +18,11 @@ import {
 } from "lucide-react";
 import {
   clearRagCache,
+  fetchRagHealth,
   fetchRagObservability,
+  linkAssetManual,
   ProviderObservabilityStats,
+  RagHealthReport,
   RagObservabilityDashboard,
 } from "../../lib/api/assistant";
 import { getCurrentUser } from "../../lib/api/auth";
@@ -69,6 +72,8 @@ function formatTs(iso: string): string {
 
 export default function AiObservabilityPage() {
   const [data, setData] = useState<RagObservabilityDashboard | null>(null);
+  const [ragHealth, setRagHealth] = useState<RagHealthReport | null>(null);
+  const [linkingAssetId, setLinkingAssetId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [clearing, setClearing] = useState(false);
@@ -85,8 +90,12 @@ export default function AiObservabilityPage() {
   const loadMetrics = useCallback(async (isSilent = false) => {
     if (!isSilent) setRefreshing(true);
     try {
-      const snapshot = await fetchRagObservability();
+      const [snapshot, healthSnap] = await Promise.all([
+        fetchRagObservability(),
+        fetchRagHealth().catch(() => null),
+      ]);
       setData(snapshot);
+      if (healthSnap) setRagHealth(healthSnap);
       setError(null);
     } catch (err) {
       setError(
@@ -531,6 +540,153 @@ export default function AiObservabilityPage() {
           )}
         </div>
       </div>
+
+      {/* Operator RAG Health & Asset-Manual Linkage Diagnostics */}
+      {ragHealth && (
+        <div
+          data-testid="rag-health-section"
+          className="bg-white rounded-2xl border border-[#DCE3EC] p-5 shadow-sm space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-extrabold text-[#14243A] flex items-center gap-2">
+                <Database className="w-4 h-4 text-[#1769C2]" />
+                RAG Index Health &amp; Asset-to-Manual Linkage
+              </h2>
+              <p className="text-xs text-[#526174]">
+                Embedding parity:{" "}
+                <span className="font-mono font-bold">
+                  {ragHealth.embedding_config.query_model} ({ragHealth.embedding_config.query_dimension}d)
+                </span>{" "}
+                · {ragHealth.embedding_config.dimension_match ? "Verified Match" : "MISMATCH"} ·{" "}
+                {ragHealth.total_chunks_in_store.toLocaleString()} indexed chunks
+              </p>
+            </div>
+            <span
+              className={`px-3 py-1 rounded-full text-xs font-bold border ${
+                ragHealth.status === "healthy"
+                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                  : "bg-amber-50 text-amber-800 border-amber-200"
+              }`}
+            >
+              {ragHealth.status.toUpperCase()} · {ragHealth.manuals_indexed}/{ragHealth.manuals_total} Manuals Indexed
+            </span>
+          </div>
+
+          {ragHealth.warnings.length > 0 && (
+            <div className="p-3 rounded-xl border border-amber-200 bg-amber-50 text-xs text-amber-900 space-y-1">
+              {ragHealth.warnings.map((w, i) => (
+                <div key={i} className="flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span>{w}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead>
+                <tr className="border-b border-[#EDF2F7] text-[10px] uppercase text-[#526174]">
+                  <th className="py-2 pr-3">Manual ID</th>
+                  <th className="py-2 pr-3">Manufacturer</th>
+                  <th className="py-2 pr-3">Category</th>
+                  <th className="py-2 pr-3">Status</th>
+                  <th className="py-2 pr-3">Pages</th>
+                  <th className="py-2 pr-3">Chunks (Embedded)</th>
+                  <th className="py-2 pr-3">Linked Assets</th>
+                  <th className="py-2">Last Error</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EDF2F7]">
+                {ragHealth.manuals.map((m) => (
+                  <tr key={m.manual_id}>
+                    <td className="py-2 pr-3 font-mono font-bold text-[#123D78]">{m.manual_id}</td>
+                    <td className="py-2 pr-3 font-semibold">{m.manufacturer}</td>
+                    <td className="py-2 pr-3 uppercase text-[11px]">{m.asset_category}</td>
+                    <td className="py-2 pr-3">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          m.status === "indexed"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : m.status === "failed"
+                              ? "bg-red-100 text-red-800"
+                              : "bg-sky-100 text-sky-800"
+                        }`}
+                      >
+                        {m.status}
+                      </span>
+                    </td>
+                    <td className="py-2 pr-3 font-mono">{m.page_count}</td>
+                    <td className="py-2 pr-3 font-mono">
+                      {m.embedded_chunk_count}/{m.chunk_count}
+                    </td>
+                    <td className="py-2 pr-3 font-mono text-[11px]">
+                      {m.linked_assets?.length
+                        ? m.linked_assets.map((a) => a.asset_id).join(", ")
+                        : "—"}
+                    </td>
+                    <td className="py-2 text-red-600 max-w-[200px] truncate">
+                      {m.last_error || "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {ragHealth.unlinked_assets && ragHealth.unlinked_assets.length > 0 && canClearCache && (
+            <div className="pt-3 border-t border-[#EDF2F7] space-y-2">
+              <div className="text-xs font-bold text-[#14243A]">
+                Unlinked Assets ({ragHealth.unlinked_assets.length}) — Link an Asset to an Indexed Manual
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+                {ragHealth.unlinked_assets.slice(0, 9).map((a) => (
+                  <div
+                    key={a.id}
+                    className="p-2.5 rounded-xl border border-[#DCE3EC] bg-[#F8FAFC] flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-mono font-bold text-[#14243A] truncate">{a.asset_id}</div>
+                      <div className="text-[10px] text-[#526174] truncate">
+                        {a.manufacturer} · {a.asset_type}
+                      </div>
+                    </div>
+                    <select
+                      disabled={linkingAssetId === a.id}
+                      defaultValue=""
+                      onChange={async (e) => {
+                        const mid = e.target.value;
+                        if (!mid) return;
+                        setLinkingAssetId(a.id);
+                        try {
+                          await linkAssetManual(a.id, mid);
+                          setBannerMsg(`Linked ${a.asset_id} to manual ${mid}.`);
+                          await loadMetrics(true);
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : "Link failed");
+                        } finally {
+                          setLinkingAssetId(null);
+                        }
+                      }}
+                      className="px-2 py-1 rounded-lg border border-[#DCE3EC] bg-white text-[11px] max-w-[140px]"
+                    >
+                      <option value="">Link manual...</option>
+                      {ragHealth.manuals
+                        .filter((m) => m.status === "indexed")
+                        .map((m) => (
+                          <option key={m.manual_id} value={m.manual_id}>
+                            {m.manual_id}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

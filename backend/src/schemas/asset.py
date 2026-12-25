@@ -32,6 +32,7 @@ class AssetBase(BaseModel):
     manufacturer: str = Field(..., min_length=2, max_length=100)
     model_number: Optional[str] = None
     serial_number: Optional[str] = None
+    linked_manual_id: Optional[str] = Field(default=None, max_length=120)
     capacity_kva: Optional[float] = Field(None, ge=0.0)
     voltage_rating_kv: Optional[float] = Field(None, ge=0.0)
     status: AssetStatus = Field(default=AssetStatus.ACTIVE)
@@ -52,6 +53,7 @@ class AssetUpdate(BaseModel):
     manufacturer: Optional[str] = Field(None, min_length=2, max_length=100)
     model_number: Optional[str] = None
     serial_number: Optional[str] = None
+    linked_manual_id: Optional[str] = Field(default=None, max_length=120)
     capacity_kva: Optional[float] = Field(None, ge=0.0)
     voltage_rating_kv: Optional[float] = Field(None, ge=0.0)
     status: Optional[AssetStatus] = None
@@ -61,6 +63,14 @@ class AssetUpdate(BaseModel):
     location_id: Optional[int] = None
     location: Optional[LocationCreate] = None
     last_inspection_date: Optional[datetime] = None
+
+
+class AssetManualLinkRequest(BaseModel):
+    manual_id: Optional[str] = Field(
+        default=None,
+        max_length=120,
+        description="Indexed OEM manual_id to link to this asset, or null to unlink.",
+    )
 
 
 class SubstationBrief(BaseModel):
@@ -89,6 +99,7 @@ class AssetResponse(BaseModel):
     manufacturer: str
     model_number: Optional[str]
     serial_number: Optional[str]
+    linked_manual_id: Optional[str] = None
     capacity_kva: Optional[float]
     voltage_rating_kv: Optional[float]
     status: str

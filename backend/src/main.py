@@ -81,6 +81,13 @@ async def lifespan(app: FastAPI):
                     conn.execute(
                         text("ALTER TABLE telemetry_readings ADD COLUMN sf6_pressure_bar FLOAT")
                     )
+        if inspector.has_table("assets"):
+            asset_cols = {col["name"] for col in inspector.get_columns("assets")}
+            if "linked_manual_id" not in asset_cols:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("ALTER TABLE assets ADD COLUMN linked_manual_id VARCHAR(120)")
+                    )
 
         # Automatically seed baseline roles if not present
         from .models.role import Role

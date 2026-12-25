@@ -172,6 +172,16 @@ class AIProxyService:
                     manufacturer=str(item.get("manufacturer") or "Unknown"),
                     asset_type=str(item.get("asset_type") or "Equipment"),
                     page_num=page_num,
+                    printed_page=(
+                        int(item["printed_page"])
+                        if item.get("printed_page") is not None
+                        else None
+                    ),
+                    section_title=(
+                        str(item["section_title"])
+                        if item.get("section_title")
+                        else None
+                    ),
                     similarity_score=round(sim, 4),
                     relevance_score=rel_score,
                     verified=bool(item.get("verified", True)),
@@ -295,20 +305,65 @@ class AIProxyService:
         # Build upstream AI microservice payload (respecting user overrides or asset context)
         upstream_payload: Dict[str, Any] = {
             "query": request.query,
-            "top_k": request.top_k,
+            "top_k": max(request.top_k, 8),
         }
         if effective_previous_query:
             upstream_payload["previous_query"] = effective_previous_query
         if request.language:
             upstream_payload["language"] = request.language
-        if request.manual_id:
-            upstream_payload["manual_id"] = request.manual_id
+
+        effective_manual_id = request.manual_id or (
+            getattr(asset, "linked_manual_id", None) if asset is not None else None
+        )
+        if effective_manual_id:
+            upstream_payload["manual_id"] = effective_manual_id
+
         manufacturer = request.manufacturer or (asset.manufacturer if asset else None)
         asset_type = request.asset_type or (asset.asset_type if asset else None)
         if manufacturer:
             upstream_payload["manufacturer"] = manufacturer
         if asset_type:
             upstream_payload["asset_type"] = asset_type
+
+        if asset is not None:
+            from ..models.telemetry import TelemetryAlert, TelemetryReading
+
+            latest_reading = (
+                db.query(TelemetryReading)
+                .filter(TelemetryReading.asset_code == asset.asset_id)
+                .order_by(TelemetryReading.recorded_at.desc())
+                .first()
+            )
+            active_alert_rows = (
+                db.query(TelemetryAlert.title)
+                .filter(
+                    TelemetryAlert.asset_code == asset.asset_id,
+                    TelemetryAlert.acknowledged.is_(False),
+                )
+                .limit(5)
+                .all()
+            )
+            telemetry_snap = None
+            if latest_reading is not None:
+                telemetry_snap = {
+                    "voltage_rms": latest_reading.voltage_rms,
+                    "current_a": latest_reading.current_a,
+                    "power_w": latest_reading.power_w,
+                    "temperature_c": latest_reading.temperature_c,
+                    "load_percent": latest_reading.load_percent,
+                    "frequency_hz": latest_reading.frequency_hz,
+                    "sf6_pressure_bar": latest_reading.sf6_pressure_bar,
+                }
+            upstream_payload["asset_context"] = {
+                "asset_code": asset.asset_id,
+                "asset_type": asset.asset_type,
+                "manufacturer": asset.manufacturer,
+                "capacity_kva": asset.capacity_kva,
+                "voltage_rating_kv": asset.voltage_rating_kv,
+                "linked_manual_id": getattr(asset, "linked_manual_id", None),
+                "active_alerts": [r[0] for r in active_alert_rows if r and r[0]],
+                "telemetry": telemetry_snap,
+            }
 
         ai_data = await self._post_to_ai_service(upstream_payload)
 
@@ -319,9 +374,20 @@ class AIProxyService:
             ai_data.get("verification_status")
             or ("Verified Manual Answer" if raw_is_grounded else "Insufficient Evidence")
         ).strip()
+        outcome_category = str(
+            ai_data.get("outcome_category")
+            or ("ANSWERED" if (verification_status == "Verified Manual Answer" and raw_is_grounded) else "NOT_IN_MANUAL")
+        ).strip()
         status_reason = ai_data.get("status_reason")
         if status_reason is not None:
             status_reason = str(status_reason).strip() or None
+        scope_used = ai_data.get("scope_used")
+        scope_explanation = ai_data.get("scope_explanation")
+        closest_sections = ai_data.get("closest_sections") or []
+        telemetry_warnings = ai_data.get("telemetry_warnings") or []
+        raw_debug_trace = ai_data.get("debug_trace")
+        role_name = getattr(current_user.role, "name", None)
+        debug_trace = raw_debug_trace if role_name in {"Admin", "SuperAdmin", "Engineer"} else None
         is_grounded = verification_status == "Verified Manual Answer" and raw_is_grounded
         try:
             max_similarity = float(ai_data.get("max_similarity", 0.0))
@@ -371,8 +437,14 @@ class AIProxyService:
             answer=qa_log.ai_response,
             citations=citations,
             is_grounded=qa_log.is_grounded,
+            outcome_category=outcome_category,
             verification_status=qa_log.verification_status,
             status_reason=qa_log.status_reason,
+            scope_used=scope_used,
+            scope_explanation=scope_explanation,
+            closest_sections=closest_sections,
+            telemetry_warnings=telemetry_warnings,
+            debug_trace=debug_trace,
             max_similarity=qa_log.max_similarity,
             asset_id=qa_log.asset_id,
             latency_ms=latency_ms,
@@ -655,6 +727,132 @@ class AIProxyService:
             tables_extracted=int(payload.get("tables_extracted", 0)),
             message=str(payload.get("message", "Manual indexed successfully.")),
         )
+
+    async def ingest_manual_pdf_async(
+        self,
+        *,
+        filename: str,
+        content: bytes,
+        manual_id: str,
+        asset_type: str,
+        manufacturer: str,
+        version: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Queue a PDF manual for non-blocking background ingestion on the AI microservice."""
+        target_url = f"{self.ai_service_url}/ingest/manual/async"
+        files = {"file": (filename, content, "application/pdf")}
+        data = {
+            "manual_id": manual_id.strip(),
+            "asset_type": asset_type.strip(),
+            "manufacturer": manufacturer.strip(),
+        }
+        if version and version.strip():
+            data["version"] = version.strip()
+
+        timeout_cfg = httpx.Timeout(connect=10.0, read=30.0, write=60.0, pool=10.0)
+        try:
+            if self._injected_client is not None:
+                response = await self._injected_client.post(
+                    target_url, data=data, files=files, timeout=timeout_cfg
+                )
+            else:
+                async with httpx.AsyncClient(timeout=timeout_cfg, trust_env=False) as client:
+                    response = await client.post(target_url, data=data, files=files)
+        except httpx.TimeoutException as exc:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="Timed out queuing manual upload on AI microservice.",
+            ) from exc
+        except httpx.RequestError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="AI microservice is unreachable for async PDF manual ingestion.",
+            ) from exc
+
+        if response.status_code >= 400:
+            detail_msg = "Failed to queue PDF manual for ingestion."
+            try:
+                err_body = response.json()
+                if isinstance(err_body.get("detail"), str):
+                    detail_msg = err_body["detail"]
+            except Exception:
+                pass
+            raise HTTPException(status_code=response.status_code, detail=detail_msg)
+        return response.json()
+
+    async def get_ingestion_job_status(self, job_id: str) -> Dict[str, Any]:
+        target_url = f"{self.ai_service_url}/ingest/jobs/{job_id}"
+        timeout_cfg = httpx.Timeout(10.0)
+        try:
+            if self._injected_client is not None:
+                response = await self._injected_client.get(target_url, timeout=timeout_cfg)
+            else:
+                async with httpx.AsyncClient(timeout=timeout_cfg, trust_env=False) as client:
+                    response = await client.get(target_url)
+        except httpx.RequestError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="AI microservice is unreachable while polling ingestion job.",
+            ) from exc
+        if response.status_code >= 400:
+            raise HTTPException(status_code=response.status_code, detail=f"Job '{job_id}' not found.")
+        return response.json()
+
+    async def get_rag_health(self, db: Session) -> Dict[str, Any]:
+        """Merge AI microservice /rag/health with PostgreSQL Asset <-> Manual linkage status."""
+        target_url = f"{self.ai_service_url}/rag/health"
+        timeout_cfg = httpx.Timeout(10.0)
+        try:
+            if self._injected_client is not None:
+                response = await self._injected_client.get(target_url, timeout=timeout_cfg)
+            else:
+                async with httpx.AsyncClient(timeout=timeout_cfg, trust_env=False) as client:
+                    response = await client.get(target_url)
+        except httpx.RequestError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="AI microservice is unreachable for RAG Health check.",
+            ) from exc
+        if response.status_code >= 400:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"AI microservice returned error ({response.status_code}) for RAG Health.",
+            )
+
+        health = response.json()
+        assets = db.query(Asset).all()
+        linked_by_manual: Dict[str, List[Dict[str, Any]]] = {}
+        unlinked_assets: List[Dict[str, Any]] = []
+        for a in assets:
+            mid = getattr(a, "linked_manual_id", None)
+            summary = {
+                "id": a.id,
+                "asset_id": a.asset_id,
+                "name": a.name,
+                "asset_type": a.asset_type,
+                "manufacturer": a.manufacturer,
+                "substation_id": a.substation_id,
+            }
+            if mid:
+                linked_by_manual.setdefault(mid, []).append(summary)
+            else:
+                unlinked_assets.append(summary)
+
+        for m in health.get("manuals", []):
+            m["linked_assets"] = linked_by_manual.get(m["manual_id"], [])
+
+        warnings = list(health.get("warnings") or [])
+        if unlinked_assets:
+            warnings.append(
+                f"{len(unlinked_assets)} substation asset(s) have no explicitly linked OEM manual."
+            )
+        health["warnings"] = warnings
+        health["total_assets"] = len(assets)
+        health["linked_assets_count"] = len(assets) - len(unlinked_assets)
+        health["unlinked_assets"] = unlinked_assets
+        if warnings and health.get("status") == "healthy":
+            health["status"] = "degraded"
+        return health
 
     async def get_rag_observability(self) -> Dict[str, Any]:
         """Fetch live Semantic Cache & Multi-Provider LLM observability metrics from AI microservice."""

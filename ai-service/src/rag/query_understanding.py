@@ -148,6 +148,12 @@ _DOMAIN_SYNONYM_MAP: Dict[str, List[str]] = {
     "causes": ["cause", "reason", "due to", "result in", "insufficient", "overload", "fault", "blocked", "low level"],
     "limit": ["maximum", "minimum", "threshold", "tolerance", "rating", "celsius", "mpa", "kv", "nm"],
     "temperature": ["ambient", "winding", "oil temperature", "oti", "wti", "thermal", "rise", "cooling"],
+    "buchholz": ["buchholz relay", "gas operated", "gas accumulation", "alarm", "trip", "conservator", "oil"],
+    "alarm": ["alarm", "warning", "trip", "relay", "protection", "indicator", "fault"],
+    "protection": ["relay", "buchholz", "trip", "alarm", "marshalling box", "interlock", "overcurrent", "differential"],
+    "fault": ["alarm", "trip", "failure", "buchholz", "overheating", "short circuit", "inspection"],
+    "torque": ["tightening torque", "torque wrench", "bolt", "fastening", "nm", "flange"],
+    "torques": ["tightening torque", "torque wrench", "bolt", "fastening", "nm", "flange"],
     "intervals": ["frequency", "hourly", "daily", "weekly", "quarterly", "half yearly", "yearly", "two years", "schedule", "inspection"],
     "interval": ["frequency", "hourly", "daily", "weekly", "quarterly", "half yearly", "yearly", "two years", "schedule", "inspection"],
     "maintenance": ["maintenance", "schedule", "frequency", "inspection", "recommended"],
@@ -516,6 +522,22 @@ def understand_query(
 
     if requested_section and "." in requested_section and requested_section not in primary_search:
         primary_search = f"{requested_section} {primary_search}".strip()
+
+    # Keyword-only query rewriting: detect short keyword lists without interrogatives/verbs
+    # and enrich with asset context + domain synonyms for stronger vector + BM25 recall
+    _interrogatives = {"what", "why", "how", "when", "where", "which", "list", "provide", "explain", "describe", "check"}
+    is_keyword_only = (
+        detected_lang == "en"
+        and len(raw_tokens) <= 7
+        and not any(tok in _interrogatives for tok in raw_tokens)
+        and "?" not in raw
+    )
+    if is_keyword_only and topic_keywords:
+        ctx_parts = [p for p in (equipment, " ".join(topic_keywords)) if p]
+        extra_syns = [s for s in synonym_expansions[:3] if s.lower() not in raw_low]
+        primary_search = " ".join([*ctx_parts, *extra_syns]).strip()
+        if f"What are the {primary_search} requirements and troubleshooting actions?" not in reformulated:
+            reformulated.insert(0, f"What are the {primary_search} procedures and alarm indications?")
 
     return QueryUnderstandingResult(
         original_query=raw,

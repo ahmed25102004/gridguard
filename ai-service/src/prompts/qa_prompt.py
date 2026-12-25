@@ -965,14 +965,39 @@ def generate_grounded_answer(
                 max_chars=900 if qu.requests_table else 280,
                 query=effective_search_query,
             )
+            page_ref = (
+                f"PDF Page {cit.page_num} (Printed Page {cit.printed_page})"
+                if cit.printed_page is not None and cit.printed_page != cit.page_num
+                else f"Page {cit.page_num}"
+            )
+            # Never leak a misleading filename (e.g. 'ABB_...' on a Raychem RPG manual) into prose citations
+            _doc_low = (cit.document_name or "").lower()
+            _content_mfr = (cit.content_manufacturer or "").strip()
+            _other_brands = ("abb", "siemens", "schneider", "hitachi", "eaton", "toshiba", "raychem")
+            _filename_contradicts_content = bool(
+                _content_mfr
+                and any(
+                    b in _doc_low and b not in _content_mfr.lower()
+                    for b in _other_brands
+                )
+            )
             if wants_arabic:
                 arabic_exp = _translate_to_arabic_grounded(summary)
                 grounded_points.append(
-                    f"📄 صفحة {cit.page_num} ({cit.manufacturer}):\n  {arabic_exp}"
+                    f"📄 {page_ref} ({cit.manufacturer} — {cit.manual_id}):\n  {arabic_exp}"
+                )
+            elif _filename_contradicts_content:
+                grounded_points.append(
+                    f"- [{page_ref}] {summary} [Manual: {cit.manual_id} | {_content_mfr} | {page_ref}]"
                 )
             else:
+                printed_suffix = (
+                    f" (Printed Page: {cit.printed_page})"
+                    if cit.printed_page is not None and cit.printed_page != cit.page_num
+                    else ""
+                )
                 grounded_points.append(
-                    f"- [Page {cit.page_num}] {summary} [Document: {cit.document_name} | Page: {cit.page_num}]"
+                    f"- [{page_ref}] {summary} [Document: {cit.document_name} | Page: {cit.page_num}{printed_suffix}]"
                 )
             if len(grounded_points) >= 3:
                 break
@@ -1006,9 +1031,9 @@ def generate_grounded_answer(
                 qu=qu,
             )
             if qu.requests_table or qu.requested_categories or qu.requested_page is not None:
-                max_tokens = 3072
+                max_tokens = 4096
             else:
-                max_tokens = 640
+                max_tokens = 1536
             raw_llm_text = None
             if llm_router.has_configured_provider():
                 try:

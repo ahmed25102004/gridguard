@@ -1,7 +1,7 @@
 from datetime import datetime
 import html
 import re
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -115,6 +115,8 @@ class CitationBadgeData(BaseModel):
     manufacturer: str = Field(default="Unknown", description="OEM manufacturer")
     asset_type: str = Field(default="Equipment", description="Substation equipment class")
     page_num: int = Field(..., ge=1, description="Exact 1-indexed cited page number")
+    printed_page: Optional[int] = Field(default=None, description="Printed page number inside the document")
+    section_title: Optional[str] = Field(default=None, description="Section heading for the cited passage")
     similarity_score: float = Field(default=0.0, ge=0.0, le=1.0)
     relevance_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     verified: bool = Field(default=True)
@@ -134,8 +136,14 @@ class AssistantQueryResponse(BaseModel):
     answer: str
     citations: List[CitationBadgeData] = Field(default_factory=list)
     is_grounded: bool
+    outcome_category: str = Field(default="ANSWERED")
     verification_status: str = Field(default="Verified Manual Answer")
     status_reason: Optional[str] = None
+    scope_used: Optional[str] = None
+    scope_explanation: Optional[str] = None
+    closest_sections: List[Dict[str, Any]] = Field(default_factory=list)
+    telemetry_warnings: List[str] = Field(default_factory=list)
+    debug_trace: Optional[Dict[str, Any]] = None
     max_similarity: float = 0.0
     asset_id: Optional[int] = None
     latency_ms: float

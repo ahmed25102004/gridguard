@@ -265,6 +265,95 @@ async def upload_and_ingest_manual(
     return result
 
 
+@router.post(
+    "/manuals/ingest/async",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Queue OEM PDF Manual for Non-Blocking Background Ingestion (Admin/Engineer)",
+)
+async def upload_and_ingest_manual_async(
+    request: Request,
+    file: UploadFile = File(...),
+    manual_id: str = Form(..., min_length=2, max_length=100),
+    manufacturer: str = Form(..., min_length=2, max_length=100),
+    asset_type: str = Form(..., min_length=2, max_length=100),
+    version: Optional[str] = Form(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_assistant_access),
+    proxy_service: AIProxyService = Depends(get_ai_proxy_service),
+):
+    role_name = getattr(current_user.role, "name", None)
+    if role_name not in {"Admin", "SuperAdmin", "Engineer"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: Uploading OEM manuals requires Engineer or Admin role.",
+        )
+
+    filename = file.filename or "manual.pdf"
+    if not filename.lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only PDF documents (.pdf) are supported.",
+        )
+    content = await file.read()
+    if not content:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded PDF file is empty.",
+        )
+
+    result = await proxy_service.ingest_manual_pdf_async(
+        filename=filename,
+        content=content,
+        manual_id=manual_id,
+        asset_type=asset_type,
+        manufacturer=manufacturer,
+        version=version,
+    )
+    record_audit_event(
+        db,
+        user_id=current_user.id,
+        action_type="MANUAL_INGEST_QUEUED",
+        ip_address=extract_client_ip(request),
+        after_values={
+            "job_id": result.get("job_id"),
+            "manual_id": result.get("manual_id"),
+            "document_name": result.get("document_name"),
+        },
+        details=f"Queued async ingestion for OEM manual {manual_id} (job {result.get('job_id')})",
+    )
+    return result
+
+
+@router.get(
+    "/manuals/jobs/{job_id}",
+    summary="Poll Live OEM PDF Manual Ingestion Job Status",
+)
+async def get_manual_ingestion_job_status(
+    job_id: str,
+    current_user: User = Depends(require_assistant_access),
+    proxy_service: AIProxyService = Depends(get_ai_proxy_service),
+):
+    return await proxy_service.get_ingestion_job_status(job_id)
+
+
+@router.get(
+    "/rag-health",
+    summary="Operator RAG Health Dashboard (Manuals, Chunks, Linked/Unlinked Assets, Warnings)",
+)
+async def get_rag_health_dashboard(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_assistant_access),
+    proxy_service: AIProxyService = Depends(get_ai_proxy_service),
+):
+    role_name = getattr(current_user.role, "name", None)
+    if role_name not in {"Admin", "SuperAdmin", "Engineer"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: RAG Health diagnostics require Engineer or Admin role.",
+        )
+    return await proxy_service.get_rag_health(db)
+
+
 @router.get(
     "/observability",
     summary="RAG Semantic Cache & Multi-Provider LLM Observability Dashboard",

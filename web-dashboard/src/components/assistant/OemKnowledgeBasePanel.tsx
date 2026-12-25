@@ -11,10 +11,12 @@ import {
   X,
 } from "lucide-react";
 import {
+  getManualIngestionJob,
   listManuals,
   ManualCatalogEntry,
+  ManualIngestionJobStatus,
   ManualIngestResult,
-  uploadManualPdf,
+  uploadManualPdfAsync,
 } from "../../lib/api/assistant";
 import { ApiError } from "../../lib/api/client";
 import { CitationBadge } from "./CitationBadge";
@@ -39,10 +41,11 @@ export function OemKnowledgeBasePanel({
   const [uploadOpen, setUploadOpen] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [manualId, setManualId] = useState("");
-  const [manufacturer, setManufacturer] = useState("ABB");
+  const [manufacturer, setManufacturer] = useState("");
   const [assetType, setAssetType] = useState("Transformer");
   const [version, setVersion] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [activeJob, setActiveJob] = useState<ManualIngestionJobStatus | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState<ManualIngestResult | null>(
     null
@@ -104,19 +107,61 @@ export function OemKnowledgeBasePanel({
 
     setUploading(true);
     setUploadError(null);
+    setActiveJob(null);
     try {
-      const res = await uploadManualPdf({
+      const queued = await uploadManualPdfAsync({
         file: selectedFile,
         manualId,
-        manufacturer,
+        manufacturer: manufacturer.trim() || "Unknown",
         assetType,
         version: version.trim() || undefined,
       });
-      setUploadSuccess(res);
+
+      // Poll live job state until indexed or failed (no silent failures, no 60s timeout)
+      let finalJob: ManualIngestionJobStatus | null = null;
+      for (let attempt = 0; attempt < 300; attempt++) {
+        const statusSnap = await getManualIngestionJob(queued.job_id);
+        setActiveJob(statusSnap);
+        if (statusSnap.state === "indexed" || statusSnap.state === "failed") {
+          finalJob = statusSnap;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+
+      if (!finalJob) {
+        throw new Error("Ingestion is still running in the background. Check RAG Health for final status.");
+      }
+      if (finalJob.state === "failed") {
+        throw new Error(finalJob.error_message || "PDF manual ingestion failed.");
+      }
+      if (
+        finalJob.total_chunks <= 0 ||
+        finalJob.embedded_chunks !== finalJob.total_chunks
+      ) {
+        throw new Error(
+          `Incomplete indexing: ${finalJob.embedded_chunks}/${finalJob.total_chunks} chunks embedded.`
+        );
+      }
+
+      setUploadSuccess({
+        status: "indexed",
+        manual_id: finalJob.manual_id,
+        document_name: finalJob.document_name,
+        asset_type: finalJob.asset_category,
+        manufacturer: finalJob.manufacturer,
+        total_pages: finalJob.total_pages,
+        chunks_ingested: finalJob.embedded_chunks,
+        images_extracted: finalJob.images_extracted,
+        tables_extracted: finalJob.tables_extracted,
+        message: `Indexed ${finalJob.total_pages} pages, ${finalJob.embedded_chunks.toLocaleString()} chunks (${finalJob.tables_extracted} tables, ${finalJob.images_extracted} diagrams).`,
+      });
       setUploadOpen(false);
       setSelectedFile(null);
       setManualId("");
+      setManufacturer("");
       setVersion("");
+      setActiveJob(null);
       await loadCatalog();
     } catch (err: unknown) {
       setUploadError(
@@ -302,6 +347,43 @@ export function OemKnowledgeBasePanel({
                 >
                   <AlertCircle className="w-4 h-4 shrink-0" />
                   <span>{uploadError}</span>
+                </div>
+              )}
+
+              {activeJob && (
+                <div
+                  data-testid="ingestion-live-status"
+                  className="p-3 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] text-[#123D78] space-y-1.5"
+                >
+                  <div className="flex items-center justify-between font-bold">
+                    <span className="uppercase text-[11px]">
+                      Stage: {activeJob.state}
+                    </span>
+                    <span className="font-mono text-[11px]">
+                      Pages {activeJob.pages_processed}/{activeJob.total_pages || "?"} · Chunks {activeJob.embedded_chunks}/{activeJob.total_chunks || "?"}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-white rounded-full overflow-hidden border border-[#BFDBFE]">
+                    <div
+                      className="h-full bg-[#1769C2] transition-all duration-300"
+                      style={{
+                        width: `${
+                          activeJob.state === "indexed"
+                            ? 100
+                            : activeJob.total_chunks > 0
+                              ? Math.max(15, Math.round((activeJob.embedded_chunks / activeJob.total_chunks) * 100))
+                              : activeJob.total_pages > 0
+                                ? Math.max(10, Math.round((activeJob.pages_processed / activeJob.total_pages) * 50))
+                                : 10
+                        }%`,
+                      }}
+                    />
+                  </div>
+                  {activeJob.low_text_pages.length > 0 && (
+                    <div className="text-[10px] text-amber-800">
+                      Low-text pages flagged for OCR fallback: {activeJob.low_text_pages.length}
+                    </div>
+                  )}
                 </div>
               )}
 

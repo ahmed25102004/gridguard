@@ -10,12 +10,21 @@ export type VerificationStatus =
   | "Insufficient Evidence"
   | "Retrieval Failed";
 
+export type OutcomeCategory =
+  | "ANSWERED"
+  | "NO_MANUAL_AVAILABLE"
+  | "NOT_IN_MANUAL"
+  | "INGESTION_PENDING"
+  | "INGESTION_FAILED";
+
 export interface CitationBadgeData {
   document_name: string;
   manual_id: string;
   manufacturer: string;
   asset_type: string;
   page_num: number;
+  printed_page?: number | null;
+  section_title?: string | null;
   similarity_score: number;
   relevance_score?: number | null;
   verified?: boolean;
@@ -35,6 +44,41 @@ export interface AssistantQueryRequest {
   top_k?: number;
 }
 
+export interface RagDebugChunk {
+  chunk_id: string;
+  manual_id?: string | null;
+  manufacturer?: string | null;
+  asset_type?: string | null;
+  page_num?: number | null;
+  printed_page?: number | null;
+  section_title?: string | null;
+  rrf_score?: number | null;
+  dense_score?: number | null;
+  bm25_score?: number | null;
+  excerpt_preview?: string | null;
+}
+
+export interface RagDebugTrace {
+  original_query: string;
+  rewritten_query?: string;
+  intent?: string;
+  requested_filter?: Record<string, string>;
+  filter_scope_used?: string;
+  filter_cascade?: Array<{
+    scope: string;
+    filter: Record<string, string>;
+    candidates_after_filter: number;
+    relevant_count: number;
+    max_relevance: number;
+  }>;
+  candidates_before_filter?: number;
+  candidates_after_filter?: number;
+  relevant_chunks_used?: number;
+  top_k_chunks?: RagDebugChunk[];
+  outcome_category?: string;
+  stage_latencies_ms?: Record<string, number>;
+}
+
 export interface AssistantQueryResponse {
   log_id: number;
   session_id?: number | null;
@@ -43,8 +87,19 @@ export interface AssistantQueryResponse {
   answer: string;
   citations: CitationBadgeData[];
   is_grounded: boolean;
+  outcome_category?: OutcomeCategory;
   verification_status?: VerificationStatus;
   status_reason?: string | null;
+  scope_used?: string | null;
+  scope_explanation?: string | null;
+  closest_sections?: Array<{
+    manual_id: string;
+    page_num: number;
+    section_title: string;
+    score: number;
+  }>;
+  telemetry_warnings?: string[];
+  debug_trace?: RagDebugTrace | null;
   max_similarity: number;
   asset_id?: number | null;
   latency_ms: number;
@@ -242,6 +297,134 @@ export async function uploadManualPdf(payload: {
   return apiFetch<ManualIngestResult>("/api/v1/ai/assistant/manuals/ingest", {
     method: "POST",
     body: form,
+  });
+}
+
+export interface AsyncManualIngestResponse {
+  job_id: string;
+  manual_id: string;
+  document_name: string;
+  status: string;
+  message: string;
+}
+
+export interface ManualIngestionJobStatus {
+  job_id: string;
+  manual_id: string;
+  document_name: string;
+  manufacturer: string;
+  content_manufacturer?: string | null;
+  asset_category: string;
+  revision?: string | null;
+  state: "queued" | "parsing" | "chunking" | "embedding" | "indexed" | "failed";
+  total_pages: number;
+  pages_processed: number;
+  low_text_pages: number[];
+  ocr_pages: number[];
+  total_chunks: number;
+  embedded_chunks: number;
+  images_extracted: number;
+  tables_extracted: number;
+  last_completed_batch: number;
+  error_message?: string | null;
+  duration_ms: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RagHealthManualRecord {
+  manual_id: string;
+  document_name: string;
+  manufacturer: string;
+  content_manufacturer?: string | null;
+  asset_category: string;
+  revision?: string | null;
+  status: string;
+  page_count: number;
+  chunk_count: number;
+  embedded_chunk_count: number;
+  low_text_pages_count: number;
+  last_error?: string | null;
+  duration_ms: number;
+  updated_at: string;
+  linked_assets?: Array<{
+    id: number;
+    asset_id: string;
+    name: string;
+    asset_type: string;
+    manufacturer: string;
+  }>;
+}
+
+export interface RagHealthReport {
+  status: "healthy" | "degraded";
+  total_chunks_in_store: number;
+  manuals_total: number;
+  manuals_indexed: number;
+  manuals_failed: number;
+  manuals_pending: number;
+  total_assets?: number;
+  linked_assets_count?: number;
+  embedding_config: {
+    provider: string;
+    query_model: string;
+    query_dimension: number | null;
+    collection_model?: string | null;
+    collection_dimension?: number | null;
+    dimension_match: boolean;
+  };
+  warnings: string[];
+  manuals: RagHealthManualRecord[];
+  unlinked_assets?: Array<{
+    id: number;
+    asset_id: string;
+    name: string;
+    asset_type: string;
+    manufacturer: string;
+    substation_id?: number | null;
+  }>;
+}
+
+export async function uploadManualPdfAsync(payload: {
+  file: File;
+  manualId: string;
+  manufacturer: string;
+  assetType: string;
+  version?: string;
+}): Promise<AsyncManualIngestResponse> {
+  const form = new FormData();
+  form.append("file", payload.file);
+  form.append("manual_id", payload.manualId.trim());
+  form.append("manufacturer", payload.manufacturer.trim());
+  form.append("asset_type", payload.assetType.trim());
+  if (payload.version?.trim()) {
+    form.append("version", payload.version.trim());
+  }
+  return apiFetch<AsyncManualIngestResponse>("/api/v1/ai/assistant/manuals/ingest/async", {
+    method: "POST",
+    body: form,
+  });
+}
+
+export async function getManualIngestionJob(
+  jobId: string
+): Promise<ManualIngestionJobStatus> {
+  return apiFetch<ManualIngestionJobStatus>(
+    `/api/v1/ai/assistant/manuals/jobs/${encodeURIComponent(jobId)}`
+  );
+}
+
+export async function fetchRagHealth(): Promise<RagHealthReport> {
+  return apiFetch<RagHealthReport>("/api/v1/ai/assistant/rag-health");
+}
+
+export async function linkAssetManual(
+  assetId: number,
+  manualId: string | null
+): Promise<unknown> {
+  return apiFetch(`/assets/${assetId}/link-manual`, {
+    method: "PUT",
+    body: JSON.stringify({ manual_id: manualId }),
   });
 }
 
