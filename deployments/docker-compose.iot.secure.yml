@@ -31,10 +31,10 @@ services:
     image: ${CRL_SERVER_IMAGE:-python:3.12-slim}
     container_name: ${CRL_SERVER_CONTAINER_NAME:-gridguard-crl-server}
     restart: unless-stopped
-    working_dir: /certs
-    command: ["python3", "-m", "http.server", "8888", "--bind", "0.0.0.0", "--directory", "/certs"]
+    working_dir: /srv/crl
+    command: ["python3", "-m", "http.server", "8888", "--bind", "0.0.0.0", "--directory", "/srv/crl"]
     volumes:
-      - ./emqx/certs:/certs:ro
+      - ./emqx/certs/ca.crl:/srv/crl/ca.crl:ro
     networks:
       - iot_secure_net
     healthcheck:

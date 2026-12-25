@@ -1,0 +1,16 @@
+ Container gg-netlab-ai-service-1 Started 
+SYNTAX_OK
+== scan: nmap 127.0.0.1 ports 1-10000,18083 (from outside the stack) ==
+  [FAIL] port 111 is OPEN but not allow-listed
+  [ OK ] port 8883 open (allow-listed)
+
+PORT AUDIT FAILED: 1 violation(s)
+audit_exit=1
+SYNTAX_OK
+== scan: nmap 127.0.0.1 ports 1-10000,18083 (from outside the stack) ==
+  [WARN] port 111 open but ignored (--ignore): service of the scanned host, not of this stack
+  [ OK ] port 8883 open (allow-listed)
+
+PORT AUDIT PASSED
+audit_exit=0
+ Network gg_mqtt_net Removed 

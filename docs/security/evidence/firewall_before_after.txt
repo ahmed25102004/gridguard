@@ -1,0 +1,80 @@
+ Container gg-netlab-backend-1 Starting 
+ Container gg-netlab-ai-service-1 Started 
+ Container gg-netlab-backend-1 Started 
+GridGuard isolation policy installed in DOCKER-USER -> GG-ISOLATION (external interface: eth0)
+
+PORT      STATE    SERVICE
+1883/tcp  open     mqtt
+4370/tcp  filtered elpro_tunnel
+5369/tcp  filtered unknown
+8083/tcp  filtered us-srv
+8084/tcp  filtered websnp
+8883/tcp  open     secure-mqtt
+18083/tcp filtered unknown
+Nmap scan report for 172.30.30.2
+PORT     STATE    SERVICE
+1883/tcp filtered mqtt
+5432/tcp filtered postgresql
+6379/tcp filtered redis
+8883/tcp filtered secure-mqtt
+Nmap scan report for 172.30.20.2
+PORT     STATE    SERVICE
+1883/tcp filtered mqtt
+5432/tcp filtered postgresql
+6379/tcp filtered redis
+8883/tcp filtered secure-mqtt
+1     4023 1495K ACCEPT     0    --  *      *       0.0.0.0/0            0.0.0.0/0            ctstate 
+RELATED,ESTABLISHED
+2        1    60 ACCEPT     6    --  *      *       172.30.10.2          172.30.10.3          tcp dpt:3000 /* 
+caddy_to_web */
+3        1    60 ACCEPT     6    --  *      *       172.30.10.2          172.30.10.4          tcp dpt:8000 /* 
+caddy_to_api */
+4        1    60 ACCEPT     6    --  *      *       172.30.10.3          172.30.10.4          tcp dpt:8000 /* 
+web_to_api */
+5        1    60 ACCEPT     6    --  *      *       172.30.40.4          172.30.40.2          tcp dpt:8001 /* 
+api_to_ai */
+6        1    60 ACCEPT     6    --  *      *       172.30.20.4          172.30.20.2          tcp dpt:5432 /* 
+api_to_postgres */
+7        1    60 ACCEPT     6    --  *      *       172.30.50.4          172.30.50.2          tcp dpt:6379 /* 
+api_to_redis */
+8        1    60 ACCEPT     6    --  *      *       172.30.50.3          172.30.50.2          tcp dpt:6379 /* 
+ai_to_redis */
+9        2   120 ACCEPT     6    --  *      *       172.30.30.4          172.30.30.2          tcp dpt:1883 /* 
+api_to_mqtt_plain */
+10       2   120 ACCEPT     6    --  *      *       172.30.30.4          172.30.30.2          tcp dpt:8883 /* 
+api_to_mqtt_tls */
+11       0     0 ACCEPT     6    --  *      *       172.30.30.2          172.30.30.3          tcp dpt:8888 /* 
+broker_to_crl */
+12       1    60 ACCEPT     6    --  *      *       172.30.10.2         !172.30.0.0/16        multiport dports 
+80,443 /* caddy_acme_and_upstream */
+13       0     0 ACCEPT     17   --  *      *       172.30.10.2         !172.30.0.0/16        multiport dports 443 
+/* caddy_http3 */
+14       1    60 ACCEPT     6    --  *      *       172.30.40.2         !172.30.0.0/16        multiport dports 443 
+/* ai_llm_providers */
+15       0     0 ACCEPT     17   --  *      *       172.30.10.2         !172.30.0.0/16        multiport dports 53 
+/* caddy_dns */
+16       0     0 ACCEPT     17   --  *      *       172.30.40.2         !172.30.0.0/16        multiport dports 53 
+/* ai_dns */
+17       0     0 ACCEPT     6    --  *      *       172.30.10.2         !172.30.0.0/16        multiport dports 53 
+/* caddy_dns_tcp */
+18       0     0 ACCEPT     6    --  *      *       172.30.40.2         !172.30.0.0/16        multiport dports 53 
+/* ai_dns_tcp */
+19       0     0 ACCEPT     6    --  eth0   *       0.0.0.0/0            172.30.0.0/16        ctorigdstport 80 /* 
+public_tcp_80 */
+20       0     0 ACCEPT     6    --  eth0   *       0.0.0.0/0            172.30.0.0/16        ctorigdstport 443 /* 
+public_tcp_443 */
+21       0     0 ACCEPT     6    --  eth0   *       0.0.0.0/0            172.30.0.0/16        ctorigdstport 8883 /* 
+public_tcp_8883 */
+22       0     0 ACCEPT     17   --  eth0   *       0.0.0.0/0            172.30.0.0/16        ctorigdstport 443 /* 
+public_udp_443 */
+23      10   600 LOG        0    --  *      *       172.30.0.0/16        172.30.0.0/16        limit: avg 5/min 
+burst 5 LOG flags 0 level 4 prefix "GG-DENY-EASTWEST "
+24     106  6360 DROP       0    --  *      *       172.30.0.0/16        172.30.0.0/16       
+25       4   240 DROP       0    --  *      *       172.30.0.0/16       !172.30.0.0/16       
+26       0     0 DROP       0    --  eth0   *       0.0.0.0/0            172.30.0.0/16       
+GridGuard isolation policy removed
+ Network gg_mqtt_net Removed 
+ Network gg_backend_net Removed 
+ Network gg_db_net Removed 
+
+

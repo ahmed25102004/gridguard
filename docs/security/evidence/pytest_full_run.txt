@@ -1,0 +1,53 @@
+============================= test session starts =============================
+platform win32 -- Python 3.15.2, pytest-9.1.1, pluggy-1.7.0 -- C:\Users\welcome\AppData\Local\Python\pythoncore-3.15-64\python.exe
+cachedir: .pytest_cache
+rootdir: C:\Users\welcome\gridguard
+plugins: anyio-4.15.1
+collecting ... collected 33 items
+
+tests/security/test_scenario3_iot.py::TestStaticTopology::test_only_caddy_and_mtls_broker_are_published PASSED [  3%]
+tests/security/test_scenario3_iot.py::TestStaticTopology::test_forbidden_ports_never_published PASSED [  6%]
+tests/security/test_scenario3_iot.py::TestStaticTopology::test_five_distinct_bridge_subnets PASSED [  9%]
+tests/security/test_scenario3_iot.py::TestStaticTopology::test_database_and_cache_networks_are_internal PASSED [ 12%]
+tests/security/test_scenario3_iot.py::TestStaticTopology::test_least_privilege_network_membership PASSED [ 15%]
+tests/security/test_scenario3_iot.py::TestStaticTopology::test_every_container_has_a_fixed_ip PASSED [ 18%]
+tests/security/test_scenario3_iot.py::TestFirewallScript::test_default_deny_present PASSED [ 21%]
+tests/security/test_scenario3_iot.py::TestFirewallScript::test_database_only_from_backend PASSED [ 24%]
+tests/security/test_scenario3_iot.py::TestFirewallScript::test_redis_only_from_backend_and_ai PASSED [ 27%]
+tests/security/test_scenario3_iot.py::TestFirewallScript::test_no_rule_opens_erlang_or_dashboard PASSED [ 30%]
+tests/security/test_scenario3_iot.py::TestFirewallScript::test_internet_ingress_limited_to_published_ports PASSED [ 33%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_only_tls_8883_is_exposed_on_the_broker PASSED [ 36%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_plain_mqtt_1883_unreachable_from_foreign_network PASSED [ 39%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_datastores_unreachable_from_foreign_network[postgres] PASSED [ 42%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_datastores_unreachable_from_foreign_network[redis] PASSED [ 45%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_host_publishes_only_the_mtls_port PASSED [ 48%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_crl_server_serves_only_the_crl PASSED [ 51%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_reachability_matrix[backend-postgres-5432-True] PASSED [ 54%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_reachability_matrix[backend-redis-6379-True] PASSED [ 57%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_reachability_matrix[backend-emqx-1883-True] PASSED [ 60%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_reachability_matrix[backend-emqx-8883-True] PASSED [ 63%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_reachability_matrix[ai-service-redis-6379-True] PASSED [ 66%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_reachability_matrix[ai-service-ai-8001-True] PASSED [ 69%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_reachability_matrix[ai-service-postgres-5432-False] PASSED [ 72%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_reachability_matrix[ai-service-emqx-1883-False] PASSED [ 75%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_reachability_matrix[web-dashboard-postgres-5432-False] PASSED [ 78%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_reachability_matrix[web-dashboard-redis-6379-False] PASSED [ 81%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_reachability_matrix[web-dashboard-emqx-1883-False] PASSED [ 84%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_reachability_matrix[caddy-redis-6379-False] PASSED [ 87%]
+tests/security/test_scenario3_iot.py::TestScenario3PortScan::test_reachability_matrix[caddy-postgres-5432-False] PASSED [ 90%]
+tests/security/test_scenario3_iot.py::TestNetworkResilience::test_mqtt_client_reconnects_after_60s_outage PASSED [ 93%]
+tests/security/test_scenario3_iot.py::TestNetworkResilience::test_mqtt_client_survives_20_percent_packet_loss PASSED [ 96%]
+tests/security/test_scenario3_iot.py::TestNetworkResilience::test_http_sync_client_completes_with_retries_under_loss PASSED [100%]
+
+============================== warnings summary ===============================
+tests/security/test_scenario3_iot.py::TestStaticTopology::test_only_caddy_and_mtls_broker_are_published
+tests/security/test_scenario3_iot.py::TestFirewallScript::test_default_deny_present
+  C:\Users\welcome\AppData\Local\Python\pythoncore-3.15-64\Lib\site-packages\_pytest\fixtures.py:1313: PytestRemovedIn10Warning: Class-scoped fixture defined as instance method is deprecated.
+  Instance attributes set in this fixture will NOT be visible to test methods,
+  as each test gets a new instance while the fixture runs only once per class.
+  Use @classmethod decorator and set attributes on cls instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#class-scoped-fixture-as-instance-method
+    fixturefunc = resolve_fixture_function(fixturedef, request)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+================= 33 passed, 2 warnings in 293.29s (0:04:53) ==================
