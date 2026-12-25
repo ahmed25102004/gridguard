@@ -128,52 +128,61 @@ class VectorStoreManager:
         self,
         chunks: List[DocumentChunk],
         embeddings: Optional[List[List[float]]] = None,
+        batch_size: int = 64,
     ) -> int:
         """
-        Store a batch of document chunks with embeddings and metadata in ChromaDB.
+        Store document chunks with embeddings and metadata in ChromaDB in bounded
+        batches so large 200+ page OEM manuals index quickly without memory spikes.
         """
         if not chunks:
             return 0
 
-        # Generate embeddings if not pre-computed
-        if embeddings is None:
-            texts = [c.chunk_text for c in chunks]
-            embeddings = self.embedder.embed_documents(texts)
+        total_stored = 0
+        step = max(1, int(batch_size))
 
-        # Guard against indexing vectors from a different model/dimension
-        self.validate_embedding_dimension(embeddings)
+        for start in range(0, len(chunks), step):
+            batch_chunks = chunks[start : start + step]
+            if embeddings is None:
+                texts = [c.chunk_text for c in batch_chunks]
+                batch_embeddings = self.embedder.embed_documents(texts)
+            else:
+                batch_embeddings = embeddings[start : start + step]
 
-        ids = [c.chunk_id for c in chunks]
-        documents = [c.chunk_text for c in chunks]
-        metadatas: List[Dict[str, Any]] = []
-        for c in chunks:
-            meta: Dict[str, Any] = {
-                "manual_id": c.manual_id,
-                "asset_type": c.asset_type,
-                "manufacturer": c.manufacturer,
-                "document_name": c.document_name,
-                "page_num": int(c.page_num),
-                "chunk_index": int(c.chunk_index),
-                "images": json.dumps(c.images),
-                "has_table": bool((c.metadata or {}).get("has_table", False)),
-                "chunk_type": str((c.metadata or {}).get("chunk_type", "narrative")),
-            }
-            if (c.metadata or {}).get("printed_page") is not None:
-                meta["printed_page"] = int(c.metadata["printed_page"])
-            if (c.metadata or {}).get("section_title"):
-                meta["section_title"] = str(c.metadata["section_title"])
-            if (c.metadata or {}).get("content_manufacturer"):
-                meta["content_manufacturer"] = str(c.metadata["content_manufacturer"])
-            metadatas.append(meta)
+            # Guard against indexing vectors from a different model/dimension
+            self.validate_embedding_dimension(batch_embeddings)
 
-        self.collection.upsert(
-            ids=ids,
-            embeddings=embeddings,
-            documents=documents,
-            metadatas=metadatas,
-        )
+            ids = [c.chunk_id for c in batch_chunks]
+            documents = [c.chunk_text for c in batch_chunks]
+            metadatas: List[Dict[str, Any]] = []
+            for c in batch_chunks:
+                meta: Dict[str, Any] = {
+                    "manual_id": c.manual_id,
+                    "asset_type": c.asset_type,
+                    "manufacturer": c.manufacturer,
+                    "document_name": c.document_name,
+                    "page_num": int(c.page_num),
+                    "chunk_index": int(c.chunk_index),
+                    "images": json.dumps(c.images),
+                    "has_table": bool((c.metadata or {}).get("has_table", False)),
+                    "chunk_type": str((c.metadata or {}).get("chunk_type", "narrative")),
+                }
+                if (c.metadata or {}).get("printed_page") is not None:
+                    meta["printed_page"] = int(c.metadata["printed_page"])
+                if (c.metadata or {}).get("section_title"):
+                    meta["section_title"] = str(c.metadata["section_title"])
+                if (c.metadata or {}).get("content_manufacturer"):
+                    meta["content_manufacturer"] = str(c.metadata["content_manufacturer"])
+                metadatas.append(meta)
 
-        return len(chunks)
+            self.collection.upsert(
+                ids=ids,
+                embeddings=batch_embeddings,
+                documents=documents,
+                metadatas=metadatas,
+            )
+            total_stored += len(batch_chunks)
+
+        return total_stored
 
     def similarity_search(
         self,

@@ -252,23 +252,31 @@ def extract_page_content_and_media(
     section_title = extract_section_heading(raw_text)
 
     # 2. Extract and normalize structured tables using PyMuPDF TableFinder
+    #    Skip expensive TableFinder on pages without any vector drawing lines/borders.
     tables_markdown: List[str] = []
+    drawings = []
     try:
-        table_finder = page.find_tables(use_layout=False)
-        if table_finder and table_finder.tables:
-            for tab in table_finder.tables:
-                raw_rows = tab.extract()
-                md_tab = normalize_table_rows_to_markdown(
-                    raw_rows,
-                    section_title=section_title,
-                    page_num=page_num,
-                    printed_page=printed_page,
-                )
-                if md_tab and md_tab.strip():
-                    tables_markdown.append(md_tab.strip())
+        drawings = page.get_drawings()
     except Exception:
-        # Fallback if table parsing fails on non-standard layout
-        pass
+        drawings = []
+
+    if len(drawings) >= 4:
+        try:
+            table_finder = page.find_tables(use_layout=False)
+            if table_finder and table_finder.tables:
+                for tab in table_finder.tables:
+                    raw_rows = tab.extract()
+                    md_tab = normalize_table_rows_to_markdown(
+                        raw_rows,
+                        section_title=section_title,
+                        page_num=page_num,
+                        printed_page=printed_page,
+                    )
+                    if md_tab and md_tab.strip():
+                        tables_markdown.append(md_tab.strip())
+        except Exception:
+            # Fallback if table parsing fails on non-standard layout
+            pass
 
     # 3. Extract technical diagrams and images
     manual_img_dir = os.path.join(images_base_dir, manual_id.strip())
@@ -299,11 +307,10 @@ def extract_page_content_and_media(
 
     # B. If no raster images were extracted, but the page has significant CAD/vector drawings
     try:
-        drawings = page.get_drawings()
         if len(drawings) >= 15 and len(image_urls) == 0:
             diag_filename = f"page_{page_num}_diagram.png"
             diag_filepath = os.path.join(manual_img_dir, diag_filename)
-            pix = page.get_pixmap(dpi=150)
+            pix = page.get_pixmap(dpi=120)
             pix.save(diag_filepath)
             image_urls.append(f"/images/{manual_id.strip()}/{diag_filename}")
     except Exception:
@@ -313,8 +320,9 @@ def extract_page_content_and_media(
     #    but PyMuPDF TableFinder extracted zero vector tables.
     if page_needs_vision_ocr(raw_text, len(tables_markdown), len(image_urls)):
         try:
-            page_png = page.get_pixmap(dpi=180).tobytes("png")
-            extracted_block, method = extract_image_table_fallback(
+            vision_enabled = os.getenv("RAG_VISION_OCR_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
+            page_png = page.get_pixmap(dpi=150).tobytes("png") if vision_enabled else b""
+            extracted_block, _method = extract_image_table_fallback(
                 page_png,
                 page_num=page_num,
                 printed_page=printed_page,

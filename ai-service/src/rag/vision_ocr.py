@@ -136,7 +136,7 @@ def extract_image_table_fallback(
     vision_flag = (
         enable_vision
         if enable_vision is not None
-        else os.getenv("RAG_VISION_OCR_ENABLED", "true").strip().lower() in {"1", "true", "yes"}
+        else os.getenv("RAG_VISION_OCR_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
     )
 
     page_meta = (
@@ -147,7 +147,8 @@ def extract_image_table_fallback(
     sec_meta = f"Section: {section_title} | " if section_title else ""
 
     if vision_flag:
-        vision_md = extract_table_via_gemini_vision(page_png_bytes)
+        vision_timeout = float(os.getenv("RAG_VISION_OCR_TIMEOUT", "10.0"))
+        vision_md = extract_table_via_gemini_vision(page_png_bytes, timeout_seconds=vision_timeout)
         if vision_md:
             header = f"[VISION_OCR_TABLE | {sec_meta}{page_meta}]\n"
             return header + vision_md, "gemini_vision"

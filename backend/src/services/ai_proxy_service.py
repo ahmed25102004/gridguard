@@ -606,14 +606,20 @@ class AIProxyService:
         if version and version.strip():
             data["version"] = version.strip()
 
-        timeout_cfg = httpx.Timeout(60.0)
+        ingest_timeout_s = float(os.getenv("AI_MANUAL_INGEST_TIMEOUT", "300.0"))
+        timeout_cfg = httpx.Timeout(
+            connect=10.0,
+            read=ingest_timeout_s,
+            write=60.0,
+            pool=10.0,
+        )
         try:
             if self._injected_client is not None:
                 response = await self._injected_client.post(
                     target_url, data=data, files=files, timeout=timeout_cfg
                 )
             else:
-                async with httpx.AsyncClient(timeout=timeout_cfg) as client:
+                async with httpx.AsyncClient(timeout=timeout_cfg, trust_env=False) as client:
                     response = await client.post(target_url, data=data, files=files)
         except httpx.TimeoutException as exc:
             raise HTTPException(
