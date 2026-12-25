@@ -40,6 +40,8 @@ import {
   MessageSquareText,
   Activity,
   Bell,
+  Gauge,
+  Database,
 } from "lucide-react";
 
 const TAB_LABELS: Record<NavTab, string> = {
@@ -457,7 +459,11 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
               {visibleItems
                 .filter((i) => i.group === "operations")
                 .map((item) => {
-                  const isActive = pathname !== "/map" && activeTab === item.id;
+                  const isActive =
+                    pathname !== "/map" &&
+                    pathname !== "/ai-observability" &&
+                    pathname !== "/data-onboarding" &&
+                    activeTab === item.id;
                   return (
                     <button
                       key={item.id}
@@ -512,7 +518,11 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
               {visibleItems
                 .filter((i) => i.group === "intelligence")
                 .map((item) => {
-                  const isActive = activeTab === item.id;
+                  const isActive =
+                    pathname !== "/map" &&
+                    pathname !== "/ai-observability" &&
+                    pathname !== "/data-onboarding" &&
+                    activeTab === item.id;
                   return (
                     <button
                       key={item.id}
@@ -537,6 +547,54 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                     </button>
                   );
                 })}
+
+              {!isTechnician && (
+                <Link
+                  href="/data-onboarding"
+                  className={`w-full flex items-center gap-2.5 p-2.5 rounded-2xl border transition text-left ${
+                    pathname === "/data-onboarding"
+                      ? "bg-[#E8F1FB] border-[#1769C2] text-[#123D78] shadow-sm"
+                      : "bg-white border-[#DCE3EC] text-[#14243A] hover:border-[#1769C2]/50 hover:bg-[#F8FAFC]"
+                  }`}
+                >
+                  <div
+                    className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                      pathname === "/data-onboarding"
+                        ? "bg-[#123D78] text-white"
+                        : "bg-[#F3F6FA] text-[#1769C2]"
+                    }`}
+                  >
+                    <Database className="w-4 h-4" />
+                  </div>
+                  <span className="text-xs font-bold truncate">
+                    Station Data Import
+                  </span>
+                </Link>
+              )}
+
+              {canUseAssistant && (
+                <Link
+                  href="/ai-observability"
+                  className={`w-full flex items-center gap-2.5 p-2.5 rounded-2xl border transition text-left ${
+                    pathname === "/ai-observability"
+                      ? "bg-[#E8F1FB] border-[#1769C2] text-[#123D78] shadow-sm"
+                      : "bg-white border-[#DCE3EC] text-[#14243A] hover:border-[#1769C2]/50 hover:bg-[#F8FAFC]"
+                  }`}
+                >
+                  <div
+                    className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                      pathname === "/ai-observability"
+                        ? "bg-[#123D78] text-white"
+                        : "bg-[#F3F6FA] text-[#1769C2]"
+                    }`}
+                  >
+                    <Gauge className="w-4 h-4" />
+                  </div>
+                  <span className="text-xs font-bold truncate">
+                    AI Observability
+                  </span>
+                </Link>
+              )}
 
               {canUseAssistant && (
                 <button

@@ -9,6 +9,7 @@ from ..models.user import User
 from ..schemas.asset import (
     AssetCreate,
     AssetListResponse,
+    AssetManualLinkRequest,
     AssetResponse,
     AssetSummaryResponse,
     AssetUpdate,
@@ -287,6 +288,41 @@ def update_asset(
         before_values=before_snap,
         after_values=_asset_snapshot(asset),
         details=f"Updated asset {asset.asset_id}",
+    )
+    return asset
+
+
+@router.put(
+    "/{id}/link-manual",
+    response_model=AssetResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Link or Unlink an Indexed OEM Manual to an Asset",
+)
+def link_asset_manual(
+    id: Annotated[int, Path(ge=1, le=2147483647)],
+    payload: AssetManualLinkRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_require_asset_write_role),
+):
+    """Explicitly links a substation asset to an indexed OEM manual_id (or null to unlink)."""
+    scope = _get_user_substation_scope(current_user)
+    asset = AssetService.get_asset_by_id(db, id, scoped_substation_id=scope)
+    prev_manual = getattr(asset, "linked_manual_id", None)
+    clean_mid = payload.manual_id.strip() if payload.manual_id and payload.manual_id.strip() else None
+    asset.linked_manual_id = clean_mid
+    db.commit()
+    db.refresh(asset)
+    record_audit_event(
+        db,
+        user_id=current_user.id,
+        action_type="ASSET_LINK_MANUAL",
+        asset_id=asset.id,
+        substation_id=asset.substation_id,
+        ip_address=extract_client_ip(request),
+        before_values={"linked_manual_id": prev_manual},
+        after_values={"linked_manual_id": clean_mid},
+        details=f"Linked asset {asset.asset_id} to manual '{clean_mid}'",
     )
     return asset
 

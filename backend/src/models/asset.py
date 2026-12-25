@@ -60,6 +60,9 @@ class Asset(Base):
     serial_number: Mapped[Optional[str]] = mapped_column(
         String(100), unique=True, nullable=True
     )
+    linked_manual_id: Mapped[Optional[str]] = mapped_column(
+        String(120), nullable=True, index=True
+    )
     capacity_kva: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     voltage_rating_kv: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     status: Mapped[str] = mapped_column(

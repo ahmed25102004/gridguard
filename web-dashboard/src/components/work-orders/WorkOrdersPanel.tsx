@@ -33,6 +33,7 @@ import {
   WorkOrderStatus,
 } from "../../lib/api/work_orders";
 import { useDashboard } from "../layout/DashboardContext";
+import { WorkOrderAttachmentsSection } from "./WorkOrderAttachmentsSection";
 
 interface WorkOrdersPanelProps {
   userRole?: string | null;
@@ -1024,6 +1025,9 @@ export function WorkOrdersPanel({ userRole }: WorkOrdersPanelProps) {
                   )}
                 </div>
               )}
+
+              {/* MinIO Pre-signed Inspection Photos & PDF Reports */}
+              <WorkOrderAttachmentsSection workOrderId={selectedWO.id} />
 
               {/* Completion Confirmation Banner */}
               {confirmCompleteOpen && selectedWO.status === "In Progress" && (

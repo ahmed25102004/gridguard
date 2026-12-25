@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { Sparkles } from "lucide-react";
+import { ShieldAlert, Sparkles } from "lucide-react";
 import { useDashboard } from "../layout/DashboardContext";
 import { ChatWindow } from "./ChatWindow";
 
@@ -60,6 +60,19 @@ export function AssistantDrawer() {
           assistantOpen ? "sm:right-3 translate-x-0" : "sm:right-0 translate-x-full pointer-events-none"
         }`}
       >
+        {/* Permanent Engineering Safety & Advisory Disclaimer */}
+        <div
+          role="note"
+          data-testid="rag-safety-disclaimer"
+          className="px-3.5 py-2 bg-amber-950/70 border-b border-amber-700/50 text-amber-200 text-[11px] flex items-center gap-2 shrink-0"
+        >
+          <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span>
+            <strong>Advisory Only:</strong> Verify against official OEM manuals &amp; station SOPs before field action.{" "}
+            <span className="text-amber-300/90">(إجابات استرشادية — ارجع للكتيب الرسمي قبل أي إجراء)</span>
+          </span>
+        </div>
+
         <div className="flex-1 min-h-0">
           <ChatWindow
             theme={theme}

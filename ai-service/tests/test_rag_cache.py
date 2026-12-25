@@ -278,3 +278,63 @@ def test_cache_hit_rate_on_repeated_workload():
     stats = cache.get_stats()
     assert stats["hit_rate"] == 1.0
     assert stats["cache_hits"] == 10
+
+
+def test_real_onnx_embedder_semantic_hit_and_table_citation_preservation():
+    """
+    End-to-end check using the real local ONNX MiniLM-L6-v2 embedder (384-dim):
+      - Paraphrased maintenance query hits (> 0.96)
+      - Distinct SF6 pressure query misses (<= 0.96)
+      - Extended Table-RAG citation fields (printed_page, content_manufacturer, section_title)
+        are preserved verbatim without modification.
+    """
+    from src.embeddings.embedder import OnnxMiniLMEmbedder
+
+    embedder = OnnxMiniLMEmbedder()
+    cache = RedisSemanticCacheManager(
+        similarity_threshold=0.96,
+        embed_fn=embedder.embed_query,
+        enable_redis=False,
+    )
+
+    rich_response = {
+        "answer": "Section 6 Maintenance Schedule (PDF page 30, printed page 29).",
+        "is_grounded": True,
+        "verification_status": "Verified Manual Answer",
+        "citations": [
+            {
+                "document_name": "ABB_DIST_TRAFO_01_distribution-transformer-installation-manual.pdf",
+                "manual_id": "ABB_DIST_TRAFO_01",
+                "manufacturer": "Raychem RPG",
+                "content_manufacturer": "Raychem RPG",
+                "asset_type": "transformer",
+                "page_num": 30,
+                "printed_page": 29,
+                "section_title": "6 RECOMMENDED MAINTENANCE SCHEDULE FOR TRANSFORMER",
+                "has_table": True,
+                "similarity_score": 0.89,
+                "excerpt": "| 1 | Hourly / Daily | Ambient Temp. | For reference | - |",
+            }
+        ],
+    }
+
+    cache.store(
+        "What is the recommended maintenance schedule for transformer Section 6?",
+        rich_response,
+    )
+
+    # Very close wording should score > 0.96 with MiniLM-L6-v2
+    hit = cache.lookup(
+        "What is the recommended maintenance schedule for transformer Section 6"
+    )
+    assert hit is not None
+    assert hit.similarity > 0.96
+    cit = hit.response["citations"][0]
+    assert cit["page_num"] == 30
+    assert cit["printed_page"] == 29
+    assert cit["content_manufacturer"] == "Raychem RPG"
+    assert cit["has_table"] is True
+
+    # Completely different substation topic must MISS
+    miss = cache.lookup("What is the minimum SF6 gas lockout pressure in Siemens 8DA10 switchgear?")
+    assert miss is None

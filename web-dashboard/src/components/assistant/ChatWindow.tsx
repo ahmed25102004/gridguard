@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertTriangle,
   Bot,
+  Bug,
   Check,
   Copy,
   GripVertical,
@@ -28,7 +29,9 @@ import {
   AssistantQueryResponse,
   ChatSessionSummary,
   CitationBadgeData,
+  OutcomeCategory,
   QALogItem,
+  RagDebugTrace,
   VerificationStatus,
   deleteChatSession,
   getChatSessionDetail,
@@ -48,8 +51,13 @@ export interface ChatMessage {
   timestamp: string;
   citations?: CitationBadgeData[];
   isGrounded?: boolean;
+  outcomeCategory?: OutcomeCategory;
   verificationStatus?: VerificationStatus;
   statusReason?: string | null;
+  scopeUsed?: string | null;
+  scopeExplanation?: string | null;
+  telemetryWarnings?: string[];
+  debugTrace?: RagDebugTrace | null;
   latencyMs?: number;
   queryForRetry?: string;
 }
@@ -283,6 +291,7 @@ export function ChatWindow({
     assetId ? String(assetId) : ""
   );
   const [loading, setLoading] = useState(false);
+  const [debugMode, setDebugMode] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
@@ -531,10 +540,15 @@ export function ChatWindow({
         timestamp: formatMessageTime(res.timestamp),
         citations: res.citations,
         isGrounded: res.is_grounded,
+        outcomeCategory: res.outcome_category,
         verificationStatus:
           res.verification_status ??
           (res.is_grounded ? "Verified Manual Answer" : "Insufficient Evidence"),
         statusReason: res.status_reason ?? null,
+        scopeUsed: res.scope_used ?? null,
+        scopeExplanation: res.scope_explanation ?? null,
+        telemetryWarnings: res.telemetry_warnings ?? [],
+        debugTrace: res.debug_trace ?? null,
         latencyMs: res.latency_ms,
         queryForRetry:
           lastTechnicalQuery &&
@@ -614,6 +628,21 @@ export function ChatWindow({
             className="p-2 rounded-lg text-[#9CA3AF] hover:text-white hover:bg-[#1B1F2A] transition cursor-pointer"
           >
             <SquarePen className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            data-testid="toggle-debug-btn"
+            aria-label="Toggle RAG retrieval debug info"
+            title="Admin RAG Debug (chunks, scores, filter cascade)"
+            onClick={() => setDebugMode((prev) => !prev)}
+            className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+              debugMode
+                ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                : "text-[#9CA3AF] hover:text-white hover:bg-[#1B1F2A]"
+            }`}
+          >
+            <Bug className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Debug</span>
           </button>
           <button
             type="button"
@@ -919,7 +948,65 @@ export function ChatWindow({
 
                 {/* Unboxed Clean Editorial Answer Body */}
                 <div className="flex-1 min-w-0 space-y-3.5">
+                  {msg.telemetryWarnings && msg.telemetryWarnings.length > 0 && (
+                    <div
+                      data-testid="telemetry-sanity-warning"
+                      className="p-2.5 rounded-xl border border-amber-500/40 bg-amber-950/40 text-amber-200 text-xs space-y-1"
+                    >
+                      {msg.telemetryWarnings.map((w, wi) => (
+                        <div key={wi} className="flex items-start gap-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                          <span>{w}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {msg.scopeExplanation && (
+                    <div className="text-[11px] text-[#93C5FD]/90 font-mono">
+                      Scope: {msg.scopeExplanation}
+                    </div>
+                  )}
+
                   <FormattedAnswerBody content={msg.content} />
+
+                  {/* Admin/Engineer RAG Debug Trace Panel */}
+                  {debugMode && msg.debugTrace && (
+                    <div
+                      data-testid="rag-debug-panel"
+                      className="p-3 rounded-xl border border-[#2D3548] bg-[#131722] text-[11px] font-mono text-[#CBD5E1] space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-amber-300 font-bold">
+                        <span>
+                          RAG Debug · Outcome: {msg.debugTrace.outcome_category} · Scope: {msg.debugTrace.filter_scope_used}
+                        </span>
+                        <span>
+                          Candidates: {msg.debugTrace.candidates_before_filter} → {msg.debugTrace.candidates_after_filter} (used {msg.debugTrace.relevant_chunks_used})
+                        </span>
+                      </div>
+                      <div>
+                        Rewritten Query: <span className="text-sky-300">{msg.debugTrace.rewritten_query}</span>
+                      </div>
+                      {msg.debugTrace.stage_latencies_ms && (
+                        <div className="text-[10px] text-[#94A3B8]">
+                          Stages (ms): {Object.entries(msg.debugTrace.stage_latencies_ms).map(([k, v]) => `${k}=${v}`).join(" · ")}
+                        </div>
+                      )}
+                      {msg.debugTrace.top_k_chunks && msg.debugTrace.top_k_chunks.length > 0 && (
+                        <div className="space-y-1 max-h-40 overflow-y-auto pt-1 border-t border-[#1E293B]">
+                          {msg.debugTrace.top_k_chunks.map((ch, ci) => (
+                            <div key={ci} className="text-[10px] text-[#94A3B8]">
+                              <span className="text-emerald-300">
+                                [{ch.manual_id} | {ch.manufacturer} | p.{ch.page_num}
+                                {ch.printed_page ? ` (printed ${ch.printed_page})` : ""}]
+                              </span>{" "}
+                              dense={ch.dense_score ?? "-"} bm25={ch.bm25_score ?? "-"} rrf={ch.rrf_score ?? "-"} — {ch.excerpt_preview}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Clickable Citation Pills */}
                   {msg.citations && msg.citations.length > 0 && (
@@ -1010,6 +1097,22 @@ export function ChatWindow({
                     </div>
 
                     <div className="flex items-center gap-2 text-[11px]">
+                      {msg.outcomeCategory && msg.outcomeCategory !== "ANSWERED" && (
+                        <span
+                          data-testid="outcome-category-badge"
+                          className={`px-2 py-0.5 rounded-full font-mono font-bold text-[10px] ${
+                            msg.outcomeCategory === "NO_MANUAL_AVAILABLE"
+                              ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                              : msg.outcomeCategory === "INGESTION_PENDING"
+                                ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
+                                : msg.outcomeCategory === "INGESTION_FAILED"
+                                  ? "bg-red-500/20 text-red-300 border border-red-500/40"
+                                  : "bg-slate-600/30 text-slate-300 border border-slate-500/40"
+                          }`}
+                        >
+                          {msg.outcomeCategory}
+                        </span>
+                      )}
                       {(() => {
                         const status: VerificationStatus =
                           msg.verificationStatus ??

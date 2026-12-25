@@ -58,6 +58,12 @@ services:
       AI_SERVICE_URL: http://ai-service:8001
       LOCAL_MANUALS_DIR: /app/manuals
       MQTT_HOST: emqx
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-https://storage.gridpulseintelligence.tech}
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-gridguard_minio}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-gridguard-inspections}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       CORS_ORIGINS: ${CORS_ORIGINS:-https://gridpulseintelligence.tech,https://www.gridpulseintelligence.tech}
     volumes:
       - ai_manuals_data:/app/manuals:ro
@@ -65,6 +71,8 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      minio:
         condition: service_healthy
       ai-service:
         condition: service_started
@@ -155,12 +163,32 @@ services:
     networks:
       - gridguard-net
 
+  minio:
+    image: minio/minio:RELEASE.2025-02-28T09-55-16Z
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-gridguard_minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - gridguard-net
+
 volumes:
   caddy_data:
   caddy_config:
   postgres_data:
   redis_data:
   emqx_data:
+  minio_data:
   ai_chroma_data:
   ai_manuals_data:
   ai_images_data:

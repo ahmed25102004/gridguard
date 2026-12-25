@@ -626,3 +626,122 @@ def test_multi_chat_sessions_create_append_rename_delete_and_user_isolation(db_s
         assert db.query(QALog).filter(QALog.session_id == sid1).count() == 0
     finally:
         app.dependency_overrides.clear()
+
+
+def test_rag_observability_and_cache_clear_proxy_rbac(db_session):
+    """Verify GET /observability (all assistant roles) and DELETE /cache (Admin/Engineer only)."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/rag/observability"):
+            return httpx.Response(
+                200,
+                json={
+                    "service": "GridGuard AI Service",
+                    "cache_enabled": True,
+                    "telemetry_backend": "redis",
+                    "semantic_cache": {"backend": "redis", "hit_rate": 0.75, "cache_hits": 3, "cache_misses": 1},
+                    "llm_providers": {"gemini": {"requests": 4, "successes": 4}},
+                    "total_fallback_events": 0,
+                    "recent_fallbacks": [],
+                    "recent_invocations": [],
+                },
+            )
+        if request.url.path.endswith("/rag/cache") and request.method == "DELETE":
+            return httpx.Response(200, json={"status": "cleared", "entries_removed": 5})
+        return httpx.Response(404)
+
+    client = _make_client(db_session, httpx.MockTransport(handler))
+    try:
+        tech = db_session["technician"]
+        eng = db_session["engineer"]
+        viewer = db_session["viewer"]
+
+        # Technician & Engineer can read observability; Viewer is forbidden
+        assert client.get("/api/v1/ai/assistant/observability", headers=_auth_header(viewer)).status_code == 403
+        obs_resp = client.get("/api/v1/ai/assistant/observability", headers=_auth_header(tech))
+        assert obs_resp.status_code == 200
+        assert obs_resp.json()["semantic_cache"]["hit_rate"] == 0.75
+
+        # Technician cannot clear semantic cache; Engineer can
+        assert client.delete("/api/v1/ai/assistant/cache", headers=_auth_header(tech)).status_code == 403
+        clr_resp = client.delete("/api/v1/ai/assistant/cache", headers=_auth_header(eng))
+        assert clr_resp.status_code == 200
+        assert clr_resp.json()["entries_removed"] == 5
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_delete_oem_manual_rbac_unlinks_assets_and_audits(db_session):
+    """Verify DELETE /manuals/{manual_id} enforces Engineer/Admin RBAC, unlinks assets, and logs audit."""
+    from backend.src.models import AuditLog
+
+    deleted_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE" and request.url.path.startswith("/manual/"):
+            deleted_paths.append(request.url.path)
+            mid = request.url.path.split("/manual/", 1)[1]
+            return httpx.Response(
+                200,
+                json={
+                    "status": "success",
+                    "manual_id": mid,
+                    "deleted_files": [f"{mid}_manual.pdf"],
+                    "message": f"All vectors and archived files for manual '{mid}' have been removed.",
+                },
+            )
+        return httpx.Response(404)
+
+    db = db_session["db"]
+    asset = db_session["asset"]
+    asset.linked_manual_id = "ABB-DIST-TRAFO-01"
+    db.commit()
+
+    client = _make_client(db_session, httpx.MockTransport(handler))
+    try:
+        tech = db_session["technician"]
+        viewer = db_session["viewer"]
+        eng = db_session["engineer"]
+
+        # Technician and Viewer must be forbidden
+        assert client.delete(
+            "/api/v1/ai/assistant/manuals/ABB-DIST-TRAFO-01",
+            headers=_auth_header(tech),
+        ).status_code == status.HTTP_403_FORBIDDEN
+        assert client.delete(
+            "/api/v1/ai/assistant/manuals/ABB-DIST-TRAFO-01",
+            headers=_auth_header(viewer),
+        ).status_code == status.HTTP_403_FORBIDDEN
+
+        # Path traversal must be rejected
+        bad = client.delete(
+            "/api/v1/ai/assistant/manuals/..%2Fsecret",
+            headers=_auth_header(eng),
+        )
+        assert bad.status_code in (status.HTTP_400_BAD_REQUEST, status.HTTP_404_NOT_FOUND)
+
+        # Engineer deletes manual -> proxies DELETE, unlinks asset, writes audit log
+        ok = client.delete(
+            "/api/v1/ai/assistant/manuals/ABB-DIST-TRAFO-01",
+            headers=_auth_header(eng),
+        )
+        assert ok.status_code == status.HTTP_200_OK
+        body = ok.json()
+        assert body["status"] == "success"
+        assert body["manual_id"] == "ABB-DIST-TRAFO-01"
+        assert body["unlinked_assets"] == 1
+        assert deleted_paths == ["/manual/ABB-DIST-TRAFO-01"]
+
+        db.refresh(asset)
+        assert asset.linked_manual_id is None
+
+        audit = (
+            db.query(AuditLog)
+            .filter(AuditLog.action_type == "MANUAL_DELETE")
+            .order_by(AuditLog.id.desc())
+            .first()
+        )
+        assert audit is not None
+        assert audit.user_id == eng.id
+        assert "ABB-DIST-TRAFO-01" in (audit.details or "")
+    finally:
+        app.dependency_overrides.clear()

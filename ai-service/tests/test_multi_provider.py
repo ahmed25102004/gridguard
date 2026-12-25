@@ -278,3 +278,92 @@ def test_fastapi_observability_and_cache_clear_endpoints():
         assert clr.json()["entries_removed"] >= 1
     finally:
         reset_llm_router(None)
+
+
+def test_langchain_runnable_composition_and_cache_short_circuit():
+    """LLMRouter.as_runnable() composes natively in a LangChain LCEL chain (prompt | router)."""
+    from langchain_core.runnables import RunnableLambda
+
+    gemini = _StubProvider("gemini", "gemini-3.1-flash-lite", fail_with_status=429)
+    openai = _StubProvider("openai", "gpt-4o", response_text="GPT-4o answer [Document: ABB.pdf | Page: 30].")
+    cache = RedisSemanticCacheManager(
+        similarity_threshold=0.96,
+        embed_fn=lambda _: [1.0, 0.0],
+        enable_redis=False,
+    )
+    router = LLMRouter(
+        cache_manager=cache,
+        fallback_handler=MultiProviderFallbackHandler(providers=[gemini, openai]),
+        cache_enabled=True,
+    )
+
+    chain = RunnableLambda(lambda d: {"prompt": f"Grounded Q: {d['q']}", "query": d["q"]}) | router.as_runnable()
+
+    # 1. Cache miss -> Gemini 429 -> transparent OpenAI fallback
+    out1 = chain.invoke({"q": "Check Buchholz relay maintenance"})
+    assert out1["cache_hit"] is False
+    assert out1["provider"] == "openai"
+    assert out1["fallback_used"] is True
+    assert out1["total_tokens"] == 165
+
+    # 2. Store verified response -> LCEL chain hits semantic cache with 0 tokens
+    cache.store(
+        "Check Buchholz relay maintenance",
+        {"answer": out1["text"], "citations": [{"document_name": "ABB.pdf", "page_num": 30}]},
+    )
+    out2 = chain.invoke({"q": "Check Buchholz relay maintenance"})
+    assert out2["cache_hit"] is True
+    assert out2["provider"] == "semantic_cache"
+    assert out2["total_tokens"] == 0
+    assert out2["citations"][0]["page_num"] == 30
+
+
+def test_redis_observability_persistence_and_concurrent_failover_burst():
+    """
+    Verify:
+      1. Invocations and fallback transitions persist into Redis lists when Redis is attached.
+      2. 25 concurrent requests under Gemini HTTP 429 storm fail over transparently to OpenAI
+         with zero dropped requests and <500ms switchover latency.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    class _FakeRedisList:
+        def __init__(self) -> None:
+            self.lists: Dict[str, List[str]] = {}
+
+        def lpush(self, key: str, value: str) -> int:
+            self.lists.setdefault(key, []).insert(0, value)
+            return len(self.lists[key])
+
+        def ltrim(self, key: str, start: int, end: int) -> bool:
+            if key in self.lists:
+                self.lists[key] = self.lists[key][start : end + 1]
+            return True
+
+    fake_redis = _FakeRedisList()
+    gemini = _StubProvider("gemini", "gemini-3.1-flash-lite", fail_with_status=429)
+    openai = _StubProvider("openai", "gpt-4o")
+    handler = MultiProviderFallbackHandler(
+        providers=[gemini, openai],
+        failure_threshold=1,
+        recovery_timeout_sec=30.0,
+        redis_client=fake_redis,
+    )
+
+    def _run_one(i: int) -> ProviderResponse:
+        return handler.generate(f"Concurrent transformer fault query #{i}")
+
+    t0 = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(_run_one, range(25)))
+    total_ms = (time.perf_counter() - t0) * 1000.0
+
+    assert len(results) == 25
+    assert all(r.provider == "openai" and r.fallback_used for r in results)
+    assert all(r.switchover_ms < 500.0 for r in results)
+    assert total_ms < 2000.0
+
+    report = handler.get_observability_report()
+    assert report["telemetry_backend"] == "redis"
+    assert len(fake_redis.lists.get("gridguard:rag_obs:invocations", [])) >= 25
+    assert len(fake_redis.lists.get("gridguard:rag_obs:fallbacks", [])) >= 1

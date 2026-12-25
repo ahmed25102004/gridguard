@@ -4,6 +4,15 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class OutcomeCategory(str, Enum):
+    """Self-explaining user-facing RAG outcome taxonomy."""
+    ANSWERED = "ANSWERED"
+    NO_MANUAL_AVAILABLE = "NO_MANUAL_AVAILABLE"
+    NOT_IN_MANUAL = "NOT_IN_MANUAL"
+    INGESTION_PENDING = "INGESTION_PENDING"
+    INGESTION_FAILED = "INGESTION_FAILED"
+
+
 class ManufacturerEnum(str, Enum):
     """Supported smart grid equipment manufacturers."""
     ABB = "ABB"
@@ -64,7 +73,44 @@ class IngestResponse(BaseModel):
     images_extracted: int = Field(default=0, description="Total technical diagrams/images extracted")
     tables_extracted: int = Field(default=0, description="Total structured tables extracted")
     saved_file_path: Optional[str] = Field(default=None, description="Local filesystem path where the uploaded PDF catalog is archived")
+    job_id: Optional[str] = Field(default=None, description="Ingestion registry job identifier")
+    low_text_pages: List[int] = Field(default_factory=list, description="Pages containing fewer than 15 extracted words")
+    duration_ms: Optional[float] = Field(default=None, description="Total ingestion duration in milliseconds")
     message: str = Field(..., description="Human-readable summary of the ingestion result")
+
+
+class AsyncIngestResponse(BaseModel):
+    """202 Accepted response for non-blocking background PDF manual ingestion."""
+    job_id: str
+    manual_id: str
+    document_name: str
+    status: str = Field(default="queued")
+    message: str
+
+
+class IngestionJobStatusResponse(BaseModel):
+    """Live progress snapshot of a background PDF ingestion job."""
+    job_id: str
+    manual_id: str
+    document_name: str
+    manufacturer: str
+    content_manufacturer: Optional[str] = None
+    asset_category: str
+    revision: Optional[str] = None
+    state: str
+    total_pages: int = 0
+    pages_processed: int = 0
+    low_text_pages: List[int] = Field(default_factory=list)
+    ocr_pages: List[int] = Field(default_factory=list)
+    total_chunks: int = 0
+    embedded_chunks: int = 0
+    images_extracted: int = 0
+    tables_extracted: int = 0
+    last_completed_batch: int = 0
+    error_message: Optional[str] = None
+    duration_ms: float = 0.0
+    created_at: str
+    updated_at: str
 
 
 class Citation(BaseModel):
@@ -97,18 +143,27 @@ class QueryRequest(BaseModel):
     manual_id: Optional[str] = Field(default=None, description="Optional filter to restrict search to a specific manual")
     manufacturer: Optional[str] = Field(default=None, description="Optional filter by manufacturer (e.g. ABB, Siemens)")
     asset_type: Optional[str] = Field(default=None, description="Optional filter by asset type")
-    top_k: int = Field(default=4, ge=1, le=20, description="Number of relevant chunks to retrieve")
+    top_k: int = Field(default=8, ge=1, le=20, description="Number of relevant chunks to retrieve")
+    asset_context: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Optional live asset context (asset_code, capacity_kva, voltage_rating_kv, active_alerts, telemetry)",
+    )
 
 
 class QueryResponse(BaseModel):
     """
-    Grounded answer schema strictly citing document names and page numbers.
+    Grounded answer schema strictly citing document names and page numbers,
+    with explicit self-explaining outcomes and per-turn observability traces.
     """
     query: str = Field(..., description="The original user query")
-    answer: str = Field(..., description="Grounded technical answer with inline citations or fallback message")
+    answer: str = Field(..., description="Grounded technical answer with inline citations or self-explaining message")
     citations: List[Citation] = Field(default_factory=list, description="List of source citations with exact page numbers")
     images: List[str] = Field(default_factory=list, description="Relevant technical diagrams or drawings accompanying the answer")
     is_grounded: bool = Field(..., description="True only when answer is Verified Manual Answer backed by relevant manual context")
+    outcome_category: str = Field(
+        default=OutcomeCategory.ANSWERED.value,
+        description="One of: ANSWERED, NO_MANUAL_AVAILABLE, NOT_IN_MANUAL, INGESTION_PENDING, INGESTION_FAILED",
+    )
     verification_status: str = Field(
         default="Insufficient Evidence",
         description="One of: Verified Manual Answer, Partially Supported, General Knowledge Answer, Insufficient Evidence, Retrieval Failed",
@@ -116,5 +171,25 @@ class QueryResponse(BaseModel):
     status_reason: Optional[str] = Field(
         default=None,
         description="Human-readable explanation of retrieval relevance or verification verdict",
+    )
+    scope_used: Optional[str] = Field(
+        default=None,
+        description="Filter scope that produced results: linked_manual | manufacturer_and_category | category_only | all_manuals",
+    )
+    scope_explanation: Optional[str] = Field(
+        default=None,
+        description="Human-readable explanation of which manual scope was searched",
+    )
+    closest_sections: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="Closest manual sections found when outcome_category == NOT_IN_MANUAL",
+    )
+    telemetry_warnings: List[str] = Field(
+        default_factory=list,
+        description="Physical sanity warnings raised if live asset telemetry is inconsistent with nameplate ratings",
+    )
+    debug_trace: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Per-turn diagnostic trace for Admin Debug view (rewritten query, filter cascade, candidates before/after, top-k scores, stage latencies)",
     )
     max_similarity: float = Field(..., description="Highest cosine similarity score among retrieved chunks")

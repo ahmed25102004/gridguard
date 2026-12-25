@@ -12,6 +12,7 @@ from ..models.asset import Asset
 from ..models.telemetry import TelemetryAlert, TelemetryReading
 from ..models.work_order import WorkOrder
 from .alert_engine import default_alert_engine
+from .ml_scoring_service import LiveMLScoringService
 from ..schemas.telemetry import (
     TelemetryAlertResponse,
     TelemetryIngestResponse,
@@ -278,8 +279,38 @@ class TelemetryService:
 
             canonical_code = matched_asset.asset_id if matched_asset else clean_code
 
-            if matched_asset is not None and item.health_score is not None:
-                matched_asset.health_score = item.health_score
+            computed_health = item.health_score
+            computed_failure_prob = item.failure_probability
+            if computed_health is None or computed_failure_prob is None:
+                recent_rows = (
+                    db.query(TelemetryReading.temperature_c, TelemetryReading.load_percent)
+                    .filter(TelemetryReading.asset_code == canonical_code)
+                    .order_by(TelemetryReading.recorded_at.desc())
+                    .limit(30)
+                    .all()
+                )
+                recent_temps = [r[0] for r in recent_rows if r[0] is not None]
+                recent_loads = [r[1] for r in recent_rows if r[1] is not None]
+                ml_score = LiveMLScoringService.score_reading(
+                    asset_code=canonical_code,
+                    asset_type=item.asset_type
+                    or (matched_asset.asset_type if matched_asset else None),
+                    voltage_rms=item.voltage_rms,
+                    current_a=item.current_a,
+                    temperature_c=item.temperature_c,
+                    load_percent=item.load_percent,
+                    frequency_hz=item.frequency_hz,
+                    sf6_pressure_bar=item.sf6_pressure_bar,
+                    recent_temperatures=recent_temps,
+                    recent_loads=recent_loads,
+                )
+                if computed_health is None:
+                    computed_health = ml_score.health_score
+                if computed_failure_prob is None:
+                    computed_failure_prob = ml_score.failure_probability
+
+            if matched_asset is not None and computed_health is not None:
+                matched_asset.health_score = computed_health
 
             reading = TelemetryReading(
                 asset_code=canonical_code,
@@ -297,8 +328,8 @@ class TelemetryService:
                 frequency_hz=item.frequency_hz,
                 power_factor=item.power_factor,
                 sf6_pressure_bar=item.sf6_pressure_bar,
-                health_score=item.health_score,
-                failure_probability=item.failure_probability,
+                health_score=computed_health,
+                failure_probability=computed_failure_prob,
                 synthetic_fault=item.synthetic_fault,
                 source=(item.source or default_source).strip()[:40],
                 topic=item.topic,
