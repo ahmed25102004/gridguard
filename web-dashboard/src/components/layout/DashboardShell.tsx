@@ -42,6 +42,7 @@ import {
   Bell,
   Gauge,
   Database,
+  TrendingUp,
 } from "lucide-react";
 
 const TAB_LABELS: Record<NavTab, string> = {
@@ -463,6 +464,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                     pathname !== "/map" &&
                     pathname !== "/ai-observability" &&
                     pathname !== "/data-onboarding" &&
+                    pathname !== "/drift-monitoring" &&
                     activeTab === item.id;
                   return (
                     <button
@@ -522,6 +524,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                     pathname !== "/map" &&
                     pathname !== "/ai-observability" &&
                     pathname !== "/data-onboarding" &&
+                    pathname !== "/drift-monitoring" &&
                     activeTab === item.id;
                   return (
                     <button
@@ -592,6 +595,30 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                   </div>
                   <span className="text-xs font-bold truncate">
                     AI Observability
+                  </span>
+                </Link>
+              )}
+
+              {!isTechnician && (
+                <Link
+                  href="/drift-monitoring"
+                  className={`w-full flex items-center gap-2.5 p-2.5 rounded-2xl border transition text-left ${
+                    pathname === "/drift-monitoring"
+                      ? "bg-[#E8F1FB] border-[#1769C2] text-[#123D78] shadow-sm"
+                      : "bg-white border-[#DCE3EC] text-[#14243A] hover:border-[#1769C2]/50 hover:bg-[#F8FAFC]"
+                  }`}
+                >
+                  <div
+                    className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                      pathname === "/drift-monitoring"
+                        ? "bg-[#123D78] text-white"
+                        : "bg-[#F3F6FA] text-[#1769C2]"
+                    }`}
+                  >
+                    <TrendingUp className="w-4 h-4" />
+                  </div>
+                  <span className="text-xs font-bold truncate">
+                    Data Drift Monitor
                   </span>
                 </Link>
               )}

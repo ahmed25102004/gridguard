@@ -90,5 +90,13 @@ class Settings(BaseSettings):
     EXTRACT_TABLES_ENABLED: bool = True
     TABLE_EXTRACTION_MAX_ROWS: int = 200
 
+    # Sprint 7: Data & Concept Drift Monitoring thresholds (override via .env)
+    DRIFT_KS_PVALUE_THRESHOLD: float = 0.01
+    DRIFT_PSI_THRESHOLD: float = 0.20
+    DRIFT_MIN_SAMPLES: int = 100
+    DRIFT_MIN_LABELS: int = 30
+    DRIFT_CONCEPT_BRIER_DELTA: float = 0.10
+    DRIFT_BASELINE_PATH: Optional[str] = None
+
 
 settings = Settings()

@@ -48,6 +48,7 @@ class TelemetryReading(Base):
     asset_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     region: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     city: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    weather_condition: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
 
     # Core electrical measurements (PZEM-004T v3.0 + DS18B20)
     voltage_rms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)

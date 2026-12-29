@@ -13,12 +13,14 @@ from .routes.audit_logs import router as audit_logs_router
 from .routes.auth import router as auth_router
 from .routes.data_import import router as data_import_router
 from .routes.devices import router as devices_router
+from .routes.drift import router as drift_router
 from .routes.media import router as media_router
 from .routes.substations import router as substations_router
 from .routes.sync import router as sync_router
 from .routes.telemetry import router as telemetry_router
 from .routes.websockets import router as websockets_router, ws_alert_manager
 from .routes.work_orders import router as work_orders_router
+from .services.drift_monitor_service import drift_monitor
 from .services.mqtt_ingest_worker import mqtt_worker
 from .workers.telemetry_ingest import telemetry_ingest_worker
 
@@ -81,6 +83,11 @@ async def lifespan(app: FastAPI):
                     conn.execute(
                         text("ALTER TABLE telemetry_readings ADD COLUMN sf6_pressure_bar FLOAT")
                     )
+            if "weather_condition" not in tr_cols:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("ALTER TABLE telemetry_readings ADD COLUMN weather_condition VARCHAR(30)")
+                    )
         if inspector.has_table("assets"):
             asset_cols = {col["name"] for col in inspector.get_columns("assets")}
             if "linked_manual_id" not in asset_cols:
@@ -115,6 +122,7 @@ async def lifespan(app: FastAPI):
     ws_alert_manager.start_redis_listener()
     yield
     await ws_alert_manager.stop_redis_listener()
+    drift_monitor.shutdown()
     telemetry_ingest_worker.stop()
     mqtt_worker.stop()
 
@@ -167,6 +175,7 @@ app.include_router(devices_router)
 # Mount Audit Logs & AI Maintenance Assistant endpoints
 app.include_router(audit_logs_router)
 app.include_router(ai_assistant_router)
+app.include_router(drift_router)
 app.include_router(telemetry_router)
 app.include_router(websockets_router)
 app.include_router(sync_router)

@@ -34,6 +34,9 @@ export function LiveAlertCard({
 }: LiveAlertCardProps) {
   const key = getLiveAlertKey(alert);
   const isCritical = alert.severity === "CRITICAL";
+  const isDriftWarning =
+    alert.rule_code.startsWith("DATA_DRIFT_") ||
+    alert.rule_code === "CONCEPT_DRIFT";
   const unitLabel = alert.unit ? ` ${alert.unit}` : "";
 
   const containerClasses =
@@ -71,9 +74,11 @@ export function LiveAlertCard({
         <div className="flex items-center gap-1.5 flex-wrap">
           <span
             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
-              isCritical
-                ? "bg-[#FEE2E2] text-[#B91C1C]"
-                : "bg-[#FEF3C7] text-[#B45309]"
+              isDriftWarning
+                ? "bg-[#EDE9FE] text-[#6D28D9]"
+                : isCritical
+                  ? "bg-[#FEE2E2] text-[#B91C1C]"
+                  : "bg-[#FEF3C7] text-[#B45309]"
             }`}
           >
             {isCritical ? (
@@ -81,7 +86,7 @@ export function LiveAlertCard({
             ) : (
               <AlertTriangle className="w-3 h-3" />
             )}
-            <span>{alert.severity}</span>
+            <span>{isDriftWarning ? "DRIFT WARNING" : alert.severity}</span>
           </span>
           <span className="text-[11px] font-mono font-extrabold text-[#123D78] bg-[#E8F1FB] px-2 py-0.5 rounded-md">
             {alert.asset_id}

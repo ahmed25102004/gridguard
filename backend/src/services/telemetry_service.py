@@ -12,6 +12,7 @@ from ..models.asset import Asset
 from ..models.telemetry import TelemetryAlert, TelemetryReading
 from ..models.work_order import WorkOrder
 from .alert_engine import default_alert_engine
+from .drift_monitor_service import drift_monitor
 from .ml_scoring_service import LiveMLScoringService
 from ..schemas.telemetry import (
     TelemetryAlertResponse,
@@ -320,6 +321,7 @@ class TelemetryService:
                 or (matched_asset.asset_type if matched_asset else None),
                 region=item.region,
                 city=item.city,
+                weather_condition=item.weather_condition,
                 voltage_rms=item.voltage_rms,
                 current_a=item.current_a,
                 power_w=item.power_w,
@@ -381,6 +383,12 @@ class TelemetryService:
             )
         except Exception as exc:
             logger.warning("AlertEngine real-time evaluation skipped: %s", exc)
+
+        # Non-blocking background Data & Concept Drift evaluation trigger (Sprint 7)
+        try:
+            drift_monitor.record_ingested_readings(len(saved_readings))
+        except Exception as exc:
+            logger.warning("Background drift monitor trigger skipped: %s", exc)
 
         return TelemetryIngestResponse(
             ingested_count=len(reading_dtos),
