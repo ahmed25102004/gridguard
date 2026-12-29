@@ -425,6 +425,52 @@ async def delete_oem_manual(
     return result
 
 
+@router.post(
+    "/summarize-asset/{asset_id}",
+    summary="Generate 30-Day Executive Asset Inspection Brief (JSON / Markdown / PDF)",
+    description="Fetches 30-day telemetry, alerts, outages, and technician work logs from PostgreSQL and synthesizes a grounded executive inspection brief via the AI Summarizer Agent.",
+)
+async def summarize_asset_inspection_brief(
+    asset_id: int,
+    request: Request,
+    format: str = Query(default="json", pattern="^(json|markdown|pdf)$"),
+    window_days: int = Query(default=30, ge=1, le=365),
+    language: str = Query(default="en", pattern="^(en|ar)$"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_assistant_access),
+    proxy_service: AIProxyService = Depends(get_ai_proxy_service),
+):
+    payload, content_type, asset_code = await proxy_service.summarize_asset(
+        db=db,
+        current_user=current_user,
+        asset_id=asset_id,
+        window_days=window_days,
+        output_format=format,
+        language=language,
+    )
+    record_audit_event(
+        db,
+        user_id=current_user.id,
+        action_type="ASSET_INSPECTION_SUMMARY",
+        asset_id=asset_id,
+        ip_address=extract_client_ip(request),
+        after_values={"asset_code": asset_code, "format": format, "window_days": window_days},
+        details=f"Generated {format.upper()} inspection summary brief for {asset_code} ({window_days}d window)",
+    )
+    if format in {"pdf", "markdown"}:
+        ext = "pdf" if format == "pdf" else "md"
+        safe_code = "".join(c if c.isalnum() or c in "-_" else "_" for c in asset_code)
+        return Response(
+            content=payload,
+            media_type=content_type,
+            headers={
+                "Content-Disposition": f'attachment; filename="inspection_brief_{safe_code}.{ext}"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    return payload
+
+
 @router.get(
     "/manuals/{document_name}",
     summary="Fetch Cited Equipment Manual PDF",
