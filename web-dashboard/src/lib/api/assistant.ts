@@ -513,3 +513,39 @@ export async function clearRagCache(): Promise<{ status: string; entries_removed
     method: "DELETE",
   });
 }
+
+export async function downloadAssetInspectionBrief(
+  assetId: number,
+  assetCode: string,
+  fmt: "pdf" | "markdown" = "pdf",
+  windowDays = 30
+): Promise<void> {
+  const token = getAccessToken();
+  const baseUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+  const url = `${baseUrl}/api/v1/ai/assistant/summarize-asset/${assetId}?format=${fmt}&window_days=${windowDays}`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    let detail = `Failed to generate ${fmt.toUpperCase()} inspection brief (HTTP ${res.status})`;
+    try {
+      const err = await res.json();
+      if (typeof err?.detail === "string") detail = err.detail;
+    } catch {
+      // ignore
+    }
+    throw new Error(detail);
+  }
+  const blob = await res.blob();
+  const blobUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  const ext = fmt === "pdf" ? "pdf" : "md";
+  const safeCode = assetCode.replace(/[^a-zA-Z0-9_-]+/g, "_");
+  link.href = blobUrl;
+  link.download = `inspection_brief_${safeCode}.${ext}`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(blobUrl);
+}

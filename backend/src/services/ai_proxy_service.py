@@ -962,3 +962,210 @@ class AIProxyService:
                 detail=f"AI microservice returned error ({response.status_code}) while clearing cache.",
             )
         return response.json()
+
+    async def summarize_asset(
+        self,
+        db: Session,
+        current_user: User,
+        asset_id: int,
+        *,
+        window_days: int = 30,
+        output_format: str = "json",
+        language: str = "en",
+    ) -> Tuple[Any, str, str]:
+        """
+        Collect 30-day telemetry history, threshold breaches, outage records, and
+        technician work logs for `asset_id` from PostgreSQL and call the AI
+        microservice `POST /agents/summarize-asset`.
+        """
+        from datetime import datetime, timedelta, timezone
+        from ..models.substation import Substation
+        from ..models.sync_log import FieldWorkLog
+        from ..models.telemetry import TelemetryAlert, TelemetryReading
+        from ..models.work_order import WorkOrder
+
+        asset = db.query(Asset).filter(Asset.id == asset_id).first()
+        if asset is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Asset with id={asset_id} not found.",
+            )
+
+        user_role = getattr(current_user.role, "name", None)
+        user_sub_id = getattr(current_user, "substation_id", None)
+        if (
+            user_role not in {"Admin", "SuperAdmin"}
+            and user_sub_id is not None
+            and asset.substation_id != user_sub_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Tenant violation: Cannot generate inspection brief for assets outside assigned substation.",
+            )
+
+        cutoff = datetime.now(timezone.utc) - timedelta(days=window_days)
+        sub = (
+            db.query(Substation).filter(Substation.id == asset.substation_id).first()
+            if asset.substation_id is not None
+            else None
+        )
+
+        # 1. 30-day telemetry history (up to 500 most recent readings)
+        t_rows = (
+            db.query(TelemetryReading)
+            .filter(
+                (TelemetryReading.asset_pk == asset.id)
+                | (TelemetryReading.asset_code == asset.asset_id),
+                TelemetryReading.recorded_at >= cutoff,
+            )
+            .order_by(TelemetryReading.recorded_at.desc())
+            .limit(500)
+            .all()
+        )
+        telemetry_history = [
+            {
+                "timestamp": r.recorded_at.isoformat() if r.recorded_at else None,
+                "temperature_c": r.temperature_c,
+                "load_percent": r.load_percent,
+                "sf6_pressure_bar": r.sf6_pressure_bar,
+                "voltage_rms": r.voltage_rms,
+                "current_a": r.current_a,
+                "frequency_hz": r.frequency_hz,
+                "health_score": r.health_score,
+                "failure_probability": r.failure_probability,
+                "synthetic_fault": r.synthetic_fault,
+            }
+            for r in t_rows
+        ]
+
+        # 2. Threshold breach alerts in window
+        a_rows = (
+            db.query(TelemetryAlert)
+            .filter(
+                (TelemetryAlert.asset_pk == asset.id)
+                | (TelemetryAlert.asset_code == asset.asset_id),
+                TelemetryAlert.triggered_at >= cutoff,
+            )
+            .order_by(TelemetryAlert.triggered_at.desc())
+            .limit(200)
+            .all()
+        )
+        threshold_breaches = [
+            {
+                "rule_code": a.rule_code,
+                "severity": a.severity,
+                "metric_name": a.metric_name,
+                "metric_value": a.metric_value,
+                "title": a.title,
+                "triggered_at": a.triggered_at.isoformat() if a.triggered_at else None,
+            }
+            for a in a_rows
+        ]
+
+        # 3. Work orders, outage records, and synced mobile FieldWorkLog entries
+        wo_rows = (
+            db.query(WorkOrder)
+            .filter(
+                (WorkOrder.asset_id == asset.id)
+                | (WorkOrder.equipment_id == asset.asset_id),
+                WorkOrder.created_at >= cutoff,
+            )
+            .order_by(WorkOrder.created_at.desc())
+            .limit(100)
+            .all()
+        )
+        wo_ids = [w.id for w in wo_rows]
+        field_logs_by_wo: Dict[int, List[str]] = {}
+        if wo_ids:
+            for fl in (
+                db.query(FieldWorkLog)
+                .filter(FieldWorkLog.work_order_id.in_(wo_ids))
+                .all()
+            ):
+                note = getattr(fl, "notes", None) or getattr(fl, "summary", None)
+                if note:
+                    field_logs_by_wo.setdefault(fl.work_order_id, []).append(str(note))
+
+        work_logs: List[Dict[str, Any]] = []
+        outage_records: List[Dict[str, Any]] = []
+        for w in wo_rows:
+            extra_notes = " | ".join(field_logs_by_wo.get(w.id, []))
+            combined_notes = " ".join(p for p in [w.description, extra_notes] if p).strip() or None
+            completed_dt = w.completed_at or w.completed_date
+            work_logs.append(
+                {
+                    "work_order_id": w.id,
+                    "work_order_number": w.work_order_number,
+                    "title": w.title,
+                    "status": w.status,
+                    "priority": w.priority,
+                    "outage_cause": w.outage_cause,
+                    "resolution_notes": w.resolution_notes,
+                    "notes": combined_notes,
+                    "created_at": w.created_at.isoformat() if w.created_at else None,
+                    "completed_at": completed_dt.isoformat() if completed_dt else None,
+                }
+            )
+            if w.outage_cause or int(w.affected_customers_count or 0) > 0:
+                dur_min = None
+                if w.created_at and completed_dt and completed_dt >= w.created_at:
+                    dur_min = round((completed_dt - w.created_at).total_seconds() / 60.0, 2)
+                outage_records.append(
+                    {
+                        "outage_id": w.work_order_number or f"WO-{w.id}",
+                        "started_at": w.created_at.isoformat() if w.created_at else None,
+                        "restored_at": completed_dt.isoformat() if completed_dt else None,
+                        "duration_minutes": dur_min,
+                        "outage_cause": w.outage_cause,
+                        "customers_affected": int(w.affected_customers_count or 0),
+                    }
+                )
+
+        payload = {
+            "asset_id": asset.asset_id,
+            "asset_pk": asset.id,
+            "asset_name": asset.name,
+            "asset_type": asset.asset_type,
+            "manufacturer": asset.manufacturer,
+            "model_number": asset.model_number,
+            "substation_id": asset.substation_id,
+            "substation_name": f"{sub.name} ({sub.code})" if sub else None,
+            "linked_manual_id": getattr(asset, "linked_manual_id", None),
+            "window_days": window_days,
+            "output_format": output_format,
+            "language": language,
+            "telemetry_history": telemetry_history,
+            "threshold_breaches": threshold_breaches,
+            "work_logs": work_logs,
+            "outage_records": outage_records,
+        }
+
+        target_url = f"{self.ai_service_url}/agents/summarize-asset?format={output_format}"
+        timeout_cfg = httpx.Timeout(6.0)
+        try:
+            if self._injected_client is not None:
+                response = await self._injected_client.post(target_url, json=payload, timeout=timeout_cfg)
+            else:
+                async with httpx.AsyncClient(timeout=timeout_cfg, trust_env=False) as client:
+                    response = await client.post(target_url, json=payload)
+        except httpx.TimeoutException as exc:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="Asset inspection summarizer exceeded timeout budget.",
+            ) from exc
+        except httpx.RequestError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="AI microservice is unreachable for inspection report summarization.",
+            ) from exc
+
+        if response.status_code >= 400:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"AI summarizer returned error ({response.status_code}).",
+            )
+
+        if output_format in {"pdf", "markdown"}:
+            content_type = "application/pdf" if output_format == "pdf" else "text/markdown; charset=utf-8"
+            return response.content, content_type, asset.asset_id
+        return response.json(), "application/json", asset.asset_id

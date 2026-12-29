@@ -20,6 +20,7 @@ import {
   TelemetryReading,
 } from "../../lib/api/telemetry";
 import { fetchWorkOrders, WorkOrder } from "../../lib/api/work_orders";
+import { downloadAssetInspectionBrief } from "../../lib/api/assistant";
 import { useDashboard } from "../layout/DashboardContext";
 import { AssetFormModal } from "./AssetFormModal";
 import {
@@ -48,6 +49,7 @@ import {
   BellRing,
   Compass,
   Download,
+  FileText,
   Thermometer,
   CheckCircle2,
   Radio,
@@ -192,6 +194,8 @@ export function AssetTable({
     : "ALL";
 
   const [selectedAsset, setSelectedAsset] = useState<Asset | null>(null);
+  const [exportingBriefFmt, setExportingBriefFmt] = useState<"pdf" | "markdown" | null>(null);
+  const [briefError, setBriefError] = useState<string | null>(null);
   const [assetWorkOrders, setAssetWorkOrders] = useState<WorkOrder[]>([]);
   const [loadingAssetWOs, setLoadingAssetWOs] = useState(false);
   const [assetTelemetry, setAssetTelemetry] = useState<TelemetryReading | null>(null);
@@ -1587,6 +1591,69 @@ export function AssetTable({
                   <span>Create Work Order for This Asset</span>
                 </button>
               )}
+
+              {briefError && (
+                <div className="p-2.5 rounded-xl border border-red-200 bg-red-50 text-red-700 text-[11px] font-semibold">
+                  {briefError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={exportingBriefFmt !== null}
+                  onClick={async () => {
+                    setExportingBriefFmt("pdf");
+                    setBriefError(null);
+                    try {
+                      await downloadAssetInspectionBrief(
+                        selectedAsset.id,
+                        selectedAsset.asset_id,
+                        "pdf",
+                        30
+                      );
+                    } catch (err) {
+                      setBriefError(
+                        err instanceof Error ? err.message : "Failed to export PDF brief."
+                      );
+                    } finally {
+                      setExportingBriefFmt(null);
+                    }
+                  }}
+                  data-testid="export-inspection-brief-pdf-btn"
+                  className="py-2 px-3 rounded-xl border border-[#123D78]/30 bg-[#F0F6FC] hover:bg-[#E1EEF9] text-[#123D78] font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>{exportingBriefFmt === "pdf" ? "Generating..." : "30d Brief (PDF)"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingBriefFmt !== null}
+                  onClick={async () => {
+                    setExportingBriefFmt("markdown");
+                    setBriefError(null);
+                    try {
+                      await downloadAssetInspectionBrief(
+                        selectedAsset.id,
+                        selectedAsset.asset_id,
+                        "markdown",
+                        30
+                      );
+                    } catch (err) {
+                      setBriefError(
+                        err instanceof Error ? err.message : "Failed to export Markdown brief."
+                      );
+                    } finally {
+                      setExportingBriefFmt(null);
+                    }
+                  }}
+                  data-testid="export-inspection-brief-md-btn"
+                  className="py-2 px-3 rounded-xl border border-[#DCE3EC] bg-white hover:border-[#123D78] text-[#14243A] font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{exportingBriefFmt === "markdown" ? "Generating..." : "30d Brief (MD)"}</span>
+                </button>
+              </div>
 
               <button
                 type="button"
