@@ -73,6 +73,18 @@ class AssetManualLinkRequest(BaseModel):
     )
 
 
+class AssetStatusUpdateRequest(BaseModel):
+    status: AssetStatus = Field(
+        ...,
+        description="New operational status (Active, Maintenance, Fault, Decommissioned).",
+    )
+    reason: Optional[str] = Field(
+        default=None,
+        max_length=300,
+        description="Optional operational justification recorded in immutable audit logs.",
+    )
+
+
 class SubstationBrief(BaseModel):
     id: int
     name: str

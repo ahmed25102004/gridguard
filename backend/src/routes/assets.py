@@ -1,9 +1,10 @@
 from typing import Annotated, Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, Path, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..helpers.auth import get_current_user
+from ..middleware.rbac import log_access_denied
 from ..models.asset import Asset
 from ..models.user import User
 from ..schemas.asset import (
@@ -11,6 +12,7 @@ from ..schemas.asset import (
     AssetListResponse,
     AssetManualLinkRequest,
     AssetResponse,
+    AssetStatusUpdateRequest,
     AssetSummaryResponse,
     AssetUpdate,
     LocationResponse,
@@ -18,6 +20,7 @@ from ..schemas.asset import (
 )
 from ..services.asset_service import AssetService
 from ..services.audit_service import extract_client_ip, record_audit_event
+from ..services.permission_service import PermissionService
 
 router = APIRouter(
     prefix="/assets",
@@ -68,22 +71,22 @@ def _get_technician_asset_scope(user: User) -> Optional[int]:
 
 
 def _require_asset_write_role(
+    request: Request,
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> User:
-    """Restrict asset creation/updates to Admin or Engineer roles (and legacy Operator role)."""
-    role_name = getattr(current_user.role, "name", None)
-    perm_names = {
-        p.name for p in (getattr(current_user.role, "permissions", None) or [])
-    }
-    if (
-        not current_user.is_active
-        or (
-            role_name not in {"Admin", "SuperAdmin", "Engineer", "Operator"}
-            and "assets:write" not in perm_names
-            and "substations:write" not in perm_names
-        )
+    """Restrict asset creation/updates to users holding assets:write or substations:write."""
+    if not PermissionService.user_has_any_permission(
+        db, current_user, ("assets:write", "substations:write")
     ):
-        from fastapi import HTTPException
+        role_name = getattr(getattr(current_user, "role", None), "name", None)
+        log_access_denied(
+            db,
+            current_user,
+            request,
+            f"RBAC: role '{role_name}' lacks assets:write permission",
+            substation_id=getattr(current_user, "substation_id", None),
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access forbidden: Modifying electrical assets requires Engineer or Admin privileges.",
@@ -91,13 +94,47 @@ def _require_asset_write_role(
     return current_user
 
 
-def _require_asset_delete_role(
+def _require_asset_status_role(
+    request: Request,
+    db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> User:
-    """Strictly restrict destructive asset deletion to Administrators."""
-    role_name = getattr(current_user.role, "name", None)
-    if not current_user.is_active or role_name not in {"Admin", "SuperAdmin"}:
-        from fastapi import HTTPException
+    """Strictly authorize operational asset status transitions via assets:status."""
+    if not PermissionService.user_has_any_permission(
+        db, current_user, ("assets:status",)
+    ):
+        role_name = getattr(getattr(current_user, "role", None), "name", None)
+        log_access_denied(
+            db,
+            current_user,
+            request,
+            f"RBAC: role '{role_name}' lacks assets:status permission",
+            substation_id=getattr(current_user, "substation_id", None),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: Changing electrical asset status requires 'assets:status' permission.",
+        )
+    return current_user
+
+
+def _require_asset_delete_role(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Strictly restrict destructive asset deletion to users with assets:delete."""
+    if not PermissionService.user_has_any_permission(
+        db, current_user, ("assets:delete",)
+    ):
+        role_name = getattr(getattr(current_user, "role", None), "name", None)
+        log_access_denied(
+            db,
+            current_user,
+            request,
+            f"RBAC: role '{role_name}' lacks assets:delete permission",
+            substation_id=getattr(current_user, "substation_id", None),
+        )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access forbidden: Deleting assets is restricted to Administrators.",
@@ -276,6 +313,23 @@ def update_asset(
     """Updates operational state, capacity ratings, or spatial location of an asset."""
     scope = _get_user_substation_scope(current_user)
     existing = AssetService.get_asset_by_id(db, id, scoped_substation_id=scope)
+    if asset_in.status is not None and asset_in.status.value != existing.status:
+        if not PermissionService.user_has_any_permission(
+            db, current_user, ("assets:status",)
+        ):
+            role_name = getattr(getattr(current_user, "role", None), "name", None)
+            log_access_denied(
+                db,
+                current_user,
+                request,
+                f"RBAC: role '{role_name}' attempted asset status change without 'assets:status'",
+                asset_id=existing.id,
+                substation_id=existing.substation_id,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access forbidden: Changing asset status requires 'assets:status' permission.",
+            )
     before_snap = _asset_snapshot(existing)
     asset = AssetService.update_asset(db, id, asset_in, scoped_substation_id=scope)
     record_audit_event(
@@ -288,6 +342,44 @@ def update_asset(
         before_values=before_snap,
         after_values=_asset_snapshot(asset),
         details=f"Updated asset {asset.asset_id}",
+    )
+    return asset
+
+
+@router.patch(
+    "/{id}/status",
+    response_model=AssetResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Update operational status of an electrical asset",
+)
+def update_asset_status(
+    id: Annotated[int, Path(ge=1, le=2147483647)],
+    payload: AssetStatusUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(_require_asset_status_role),
+):
+    """Strictly authorized operational status transition within user substation scope."""
+    scope = _get_user_substation_scope(current_user)
+    existing = AssetService.get_asset_by_id(db, id, scoped_substation_id=scope)
+    before_snap = _asset_snapshot(existing)
+    asset = AssetService.update_asset(
+        db,
+        id,
+        AssetUpdate(status=payload.status),
+        scoped_substation_id=scope,
+    )
+    reason_suffix = f" ({payload.reason.strip()})" if payload.reason and payload.reason.strip() else ""
+    record_audit_event(
+        db,
+        user_id=current_user.id,
+        action_type="ASSET_STATUS_UPDATE",
+        asset_id=asset.id,
+        substation_id=asset.substation_id,
+        ip_address=extract_client_ip(request),
+        before_values=before_snap,
+        after_values=_asset_snapshot(asset),
+        details=f"Changed status of asset {asset.asset_id} from {before_snap['status']} to {asset.status}{reason_suffix}",
     )
     return asset
 

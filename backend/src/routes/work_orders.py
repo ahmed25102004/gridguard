@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..helpers.auth import get_current_user
+from ..middleware.rbac import log_access_denied
 from ..models.user import User
 from ..models.work_order import WorkOrder
 from ..schemas.work_order import (
@@ -18,6 +19,7 @@ from ..schemas.work_order import (
     WorkOrderWithDispatchResponse,
 )
 from ..services.audit_service import extract_client_ip, record_audit_event
+from ..services.permission_service import PermissionService
 from ..services.work_order_service import WorkOrderService
 from .assets import _get_user_substation_scope
 
@@ -45,22 +47,59 @@ def _get_technician_scope(user: User) -> Optional[int]:
 
 def require_roles(allowed_roles: List[str]):
     """
-    Role-based authorization dependency.
-    Restricts access to users belonging to specific roles (e.g. Admin, Engineer).
+    Role/permission authorization dependency for Work Order mutations.
+    Honors granular DB permissions (`work_orders:write`) alongside built-in roles.
     """
-    def role_checker(current_user: User = Depends(get_current_user)) -> User:
+    def role_checker(
+        request: Request,
+        db: Session = Depends(get_db),
+        current_user: User = Depends(get_current_user),
+    ) -> User:
+        if PermissionService.user_has_any_permission(
+            db, current_user, ("work_orders:write",)
+        ):
+            return current_user
         user_role_name = getattr(current_user.role, "name", None)
-        if user_role_name not in allowed_roles:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=(
-                    f"Access forbidden: requires one of {allowed_roles} roles. "
-                    f"Current user role: '{user_role_name}'."
-                ),
-            )
-        return current_user
+        log_access_denied(
+            db,
+            current_user,
+            request,
+            f"RBAC: role '{user_role_name}' lacks work_orders:write permission",
+            substation_id=getattr(current_user, "substation_id", None),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"Access forbidden: requires 'work_orders:write' permission "
+                f"(roles: {allowed_roles}). Current user role: '{user_role_name}'."
+            ),
+        )
 
     return role_checker
+
+
+def _require_work_order_status_access(
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Require work_orders:write or work_orders:execute for status updates."""
+    if not PermissionService.user_has_any_permission(
+        db, current_user, ("work_orders:write", "work_orders:execute")
+    ):
+        user_role_name = getattr(current_user.role, "name", None)
+        log_access_denied(
+            db,
+            current_user,
+            request,
+            f"RBAC: role '{user_role_name}' lacks work_orders:write/execute permission",
+            substation_id=getattr(current_user, "substation_id", None),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: updating work order status requires 'work_orders:write' or 'work_orders:execute'.",
+        )
+    return current_user
 
 
 @router.post(
@@ -203,7 +242,7 @@ def update_status(
     payload: WorkOrderStatusUpdate,
     request: Request,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(_require_work_order_status_access),
 ):
     scope = _get_user_substation_scope(current_user)
     tech_scope = _get_technician_scope(current_user)

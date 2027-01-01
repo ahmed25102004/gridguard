@@ -280,13 +280,26 @@ class AIProxyService:
         asset: Optional[Asset] = None
         if effective_asset_id is not None:
             asset = db.query(Asset).filter(Asset.id == effective_asset_id).first()
+            user_role = getattr(current_user.role, "name", None)
+            user_substation_id = getattr(current_user, "substation_id", None)
             if asset is None and request.asset_id is not None:
+                if (
+                    user_role not in {"Admin", "SuperAdmin"}
+                    and user_substation_id is not None
+                    and db.query(Asset.id)
+                    .filter(Asset.id == request.asset_id)
+                    .execution_options(skip_tenant_scope=True)
+                    .first()
+                    is not None
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Tenant violation: Cannot query AI assistant for assets outside assigned substation.",
+                    )
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"Asset with id={request.asset_id} not found.",
                 )
-            user_role = getattr(current_user.role, "name", None)
-            user_substation_id = getattr(current_user, "substation_id", None)
             if (
                 asset is not None
                 and user_role not in {"Admin", "SuperAdmin"}
@@ -478,13 +491,26 @@ class AIProxyService:
         """Explicitly create a blank saved chat session for current_user."""
         if request.asset_id is not None:
             asset = db.query(Asset).filter(Asset.id == request.asset_id).first()
+            user_role = getattr(current_user.role, "name", None)
+            user_substation_id = getattr(current_user, "substation_id", None)
             if asset is None:
+                if (
+                    user_role not in {"Admin", "SuperAdmin"}
+                    and user_substation_id is not None
+                    and db.query(Asset.id)
+                    .filter(Asset.id == request.asset_id)
+                    .execution_options(skip_tenant_scope=True)
+                    .first()
+                    is not None
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Tenant violation: Cannot bind chat session to assets outside assigned substation.",
+                    )
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"Asset with id={request.asset_id} not found.",
                 )
-            user_role = getattr(current_user.role, "name", None)
-            user_substation_id = getattr(current_user, "substation_id", None)
             if (
                 user_role not in {"Admin", "SuperAdmin"}
                 and user_substation_id is not None

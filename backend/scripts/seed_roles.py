@@ -8,33 +8,15 @@ sys.path.insert(0, str(ROOT_DIR))
 # noqa: E402 - imports must follow the project root path setup
 from backend.src.database import Base, SessionLocal, engine  # noqa: E402
 from backend.src.models import Permission, Role  # noqa: E402
+from backend.src.services.permission_service import (  # noqa: E402
+    CANONICAL_PERMISSIONS,
+    DEFAULT_ROLE_PERMISSIONS,
+)
 
 # Definition of granular permissions for GridGuard smart grid platform
 SYSTEM_PERMISSIONS = [
-    {
-        "name": "users:manage",
-        "description": "Create, update, and manage system user accounts",
-    },
-    {
-        "name": "substations:read",
-        "description": "View electrical substation details and telemetry",
-    },
-    {
-        "name": "substations:write",
-        "description": "Register and update electrical substations",
-    },
-    {
-        "name": "grid:control",
-        "description": "Execute critical breaker trip and switch operations",
-    },
-    {
-        "name": "alerts:view",
-        "description": "Monitor cybersecurity and electrical anomaly alerts",
-    },
-    {
-        "name": "audit:read",
-        "description": "Access security and system operation audit logs",
-    },
+    {"name": name, "description": description}
+    for name, description in CANONICAL_PERMISSIONS.items()
 ]
 
 # Definition of initial system roles and their assigned permission mappings
@@ -42,32 +24,17 @@ SYSTEM_ROLES = [
     {
         "name": "Admin",
         "description": "System administrator with comprehensive administrative access",
-        "permissions": [
-            "users:manage",
-            "substations:read",
-            "substations:write",
-            "grid:control",
-            "alerts:view",
-            "audit:read",
-        ],
+        "permissions": list(DEFAULT_ROLE_PERMISSIONS["Admin"]),
     },
     {
         "name": "Engineer",
         "description": "Grid electrical engineer with operational and control access",
-        "permissions": [
-            "substations:read",
-            "substations:write",
-            "grid:control",
-            "alerts:view",
-        ],
+        "permissions": list(DEFAULT_ROLE_PERMISSIONS["Engineer"]),
     },
     {
         "name": "Technician",
-        "description": "Field technician with read-only inspection and monitoring access",
-        "permissions": [
-            "substations:read",
-            "alerts:view",
-        ],
+        "description": "Field technician with inspection and assigned work order execution access",
+        "permissions": list(DEFAULT_ROLE_PERMISSIONS["Technician"]),
     },
 ]
 

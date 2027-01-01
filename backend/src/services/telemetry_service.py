@@ -258,6 +258,7 @@ class TelemetryService:
             matched_asset = (
                 db.query(Asset)
                 .filter(func.lower(Asset.asset_id) == clean_code.lower())
+                .execution_options(skip_tenant_scope=True)
                 .first()
             )
             resolved_substation_id = (

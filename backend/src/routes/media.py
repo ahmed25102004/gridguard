@@ -33,6 +33,19 @@ router = APIRouter(tags=["Substation Media Storage"])
 def _get_work_order_or_404(db: Session, work_order_id: int) -> WorkOrder:
     work_order = db.query(WorkOrder).filter(WorkOrder.id == work_order_id).first()
     if not work_order:
+        exists_other = (
+            db.query(WorkOrder.id)
+            .filter(WorkOrder.id == work_order_id)
+            .execution_options(skip_tenant_scope=True)
+            .first()
+        )
+        if exists_other is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "Access forbidden: work order belongs to a different substation."
+                ),
+            )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"WorkOrder with ID {work_order_id} not found.",

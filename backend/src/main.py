@@ -5,6 +5,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from backend.src.middleware.rate_limiter import RateLimitMiddleware
 from backend.src.middleware.security_headers import SecurityHeadersMiddleware
+from backend.src.middleware.tenant_scoping import (
+    TenantScopingMiddleware,
+    register_tenant_scoping_handlers,
+)
 
 from .database import Base, engine
 from .routes.ai_assistant import router as ai_assistant_router
@@ -14,12 +18,15 @@ from .routes.auth import router as auth_router
 from .routes.data_import import router as data_import_router
 from .routes.devices import router as devices_router
 from .routes.media import router as media_router
+from .routes.roles import router as roles_router
+from .routes.security import router as security_router
 from .routes.substations import router as substations_router
 from .routes.sync import router as sync_router
 from .routes.telemetry import router as telemetry_router
 from .routes.websockets import router as websockets_router, ws_alert_manager
 from .routes.work_orders import router as work_orders_router
 from .services.mqtt_ingest_worker import mqtt_worker
+from .services.permission_service import PermissionService
 from .workers.telemetry_ingest import telemetry_ingest_worker
 
 
@@ -88,16 +95,30 @@ async def lifespan(app: FastAPI):
                     conn.execute(
                         text("ALTER TABLE assets ADD COLUMN linked_manual_id VARCHAR(120)")
                     )
+        if inspector.has_table("classified_vulnerability_findings"):
+            vuln_cols = {
+                col["name"]
+                for col in inspector.get_columns("classified_vulnerability_findings")
+            }
+            if "confidence_score" not in vuln_cols:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            "ALTER TABLE classified_vulnerability_findings ADD COLUMN confidence_score FLOAT"
+                        )
+                    )
+            if "retest_history" not in vuln_cols:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            "ALTER TABLE classified_vulnerability_findings ADD COLUMN retest_history JSON"
+                        )
+                    )
 
-        # Automatically seed baseline roles if not present
-        from .models.role import Role
+        # Automatically seed baseline roles & granular permissions idempotently
         from .database import SessionLocal
         with SessionLocal() as db:
-            existing_roles = {r.name for r in db.query(Role).all()}
-            for role_name in ["Admin", "Engineer", "Technician"]:
-                if role_name not in existing_roles:
-                    db.add(Role(name=role_name, description=f"Default {role_name} role"))
-            db.commit()
+            PermissionService.ensure_default_permissions(db)
             # Automatically seed sample substations if table is empty
             from .models.substation import Substation
             if db.query(Substation).count() == 0:
@@ -128,10 +149,12 @@ app = FastAPI(
     redoc_url="/redoc",
     lifespan=lifespan,
 )
+app.add_middleware(TenantScopingMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(RateLimitMiddleware)
 # Compress sync delta pulls/pushes and large GIS asset payloads for mobile network resilience
 app.add_middleware(GZipMiddleware, minimum_size=256)
+register_tenant_scoping_handlers(app)
 
 # Configure Cross-Origin Resource Sharing (CORS) for web dashboard & mobile clients
 _cors_env = os.getenv("CORS_ORIGINS", "").strip()
@@ -155,6 +178,8 @@ app.add_middleware(
 
 # Mount route handlers
 app.include_router(auth_router)
+app.include_router(roles_router)
+app.include_router(security_router)
 app.include_router(substations_router)
 app.include_router(assets_router)
 

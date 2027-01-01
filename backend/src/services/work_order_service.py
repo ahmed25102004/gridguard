@@ -119,7 +119,10 @@ class WorkOrderService:
         matched_asset: Optional[Asset] = None
         if payload.equipment_id:
             matched_asset = (
-                db.query(Asset).filter(Asset.asset_id == payload.equipment_id).first()
+                db.query(Asset)
+                .filter(Asset.asset_id == payload.equipment_id)
+                .execution_options(skip_tenant_scope=True)
+                .first()
             )
             if (
                 matched_asset
@@ -206,6 +209,18 @@ class WorkOrderService:
         """Retrieves a single work order enforcing tenant and technician assignment scope."""
         work_order = db.query(WorkOrder).filter(WorkOrder.id == work_order_id).first()
         if not work_order:
+            if scoped_substation_id is not None:
+                exists_other = (
+                    db.query(WorkOrder.id)
+                    .filter(WorkOrder.id == work_order_id)
+                    .execution_options(skip_tenant_scope=True)
+                    .first()
+                )
+                if exists_other is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Tenant violation: Access to work orders outside your assigned substation is denied.",
+                    )
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Work Order with ID {work_order_id} does not exist.",

@@ -67,9 +67,11 @@ class AssetService:
                     detail=f"Feeder ID {asset_in.feeder_id} does not belong to substation {asset_in.substation_id}.",
                 )
 
-        # Check for unique asset_id code
+        # Check for unique asset_id code across all substations to return clean 409
         existing = db.execute(
-            select(Asset).where(Asset.asset_id == asset_in.asset_id)
+            select(Asset)
+            .where(Asset.asset_id == asset_in.asset_id)
+            .execution_options(skip_tenant_scope=True)
         ).scalar_one_or_none()
         if existing:
             raise HTTPException(
@@ -155,6 +157,17 @@ class AssetService:
         asset = db.execute(stmt).scalar_one_or_none()
 
         if not asset:
+            if scoped_substation_id is not None:
+                exists_other = db.execute(
+                    select(Asset.id)
+                    .where(Asset.id == asset_id)
+                    .execution_options(skip_tenant_scope=True)
+                ).scalar_one_or_none()
+                if exists_other is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Tenant violation: Access to assets outside assigned substation region is denied.",
+                    )
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Asset with ID {asset_id} not found.",
