@@ -98,5 +98,14 @@ class Settings(BaseSettings):
     DRIFT_CONCEPT_BRIER_DELTA: float = 0.10
     DRIFT_BASELINE_PATH: Optional[str] = None
 
+    # Sprint 8: Automated ML Retraining Pipeline, Rollback Guard & Registry
+    MODEL_REGISTRY_DIR: str = str(_BASE_DIR / "data" / "model_registry")
+    RETRAINING_DRIFT_MIN_FEATURES: int = 3
+    RETRAINING_DRIFT_CONSECUTIVE_HOURS: float = 48.0
+    RETRAINING_MAX_MACRO_F1_DROP: float = 0.02
+    RETRAINING_MAX_PRODUCTION_VERSIONS: int = 3
+    RETRAINING_LGBM_THREADS: int = 1
+    RETRAINING_API_KEY: Optional[str] = None
+
 
 settings = Settings()

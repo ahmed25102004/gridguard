@@ -271,6 +271,7 @@ class OnnxTabularPredictor:
         self.preprocessor = CompiledTabularPreprocessor.from_json(spec_path)
         self._sessions: Dict[str, ort.InferenceSession] = {}
         self._input_names: Dict[str, str] = {}
+        self._swap_lock = threading.RLock()
 
         sess_opts = ort.SessionOptions()
         sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -302,6 +303,57 @@ class OnnxTabularPredictor:
             max(0.0, (rss_after - rss_before) / (1024.0 * 1024.0)), 3
         )
 
+    def hot_reload(self, artifact_dir: str | Path) -> None:
+        """
+        Atomically load and warm up new ONNX Runtime sessions off-lock, then swap
+        references under `_swap_lock` so concurrent live inference calls observe
+        zero downtime and no latency spikes.
+        """
+        new_dir = Path(artifact_dir)
+        lgbm_path = new_dir / LIGHTGBM_ONNX_FILENAME
+        gbr_path = new_dir / GBR_ONNX_FILENAME
+        spec_path = new_dir / PREPROCESSOR_SPEC_FILENAME
+
+        if not (lgbm_path.is_file() and gbr_path.is_file() and spec_path.is_file()):
+            raise FileNotFoundError(
+                f"Incomplete ONNX artifact bundle in '{new_dir}' for hot reload."
+            )
+
+        new_preprocessor = CompiledTabularPreprocessor.from_json(spec_path)
+        sess_opts = ort.SessionOptions()
+        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        sess_opts.intra_op_num_threads = self.intra_op_num_threads
+        sess_opts.inter_op_num_threads = self.inter_op_num_threads
+        sess_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        sess_opts.enable_mem_pattern = True
+        sess_opts.enable_cpu_mem_arena = True
+
+        new_sessions: Dict[str, ort.InferenceSession] = {}
+        new_input_names: Dict[str, str] = {}
+        for name, model_path in (
+            ("lightgbm", lgbm_path),
+            ("gradient_boosting", gbr_path),
+        ):
+            session = ort.InferenceSession(
+                str(model_path),
+                sess_options=sess_opts,
+                providers=["CPUExecutionProvider"],
+            )
+            new_sessions[name] = session
+            new_input_names[name] = session.get_inputs()[0].name
+
+        dummy = np.zeros((1, new_preprocessor.num_features), dtype=np.float32)
+        for name, session in new_sessions.items():
+            session.run(None, {new_input_names[name]: dummy})
+
+        with self._swap_lock:
+            self.artifact_dir = new_dir
+            self.preprocessor = new_preprocessor
+            self._sessions = new_sessions
+            self._input_names = new_input_names
+
+        logger.info("Hot-reloaded ONNX tabular sessions atomically from %s", new_dir)
+
     @property
     def loaded_models(self) -> List[str]:
         return list(self._sessions.keys())
@@ -325,8 +377,9 @@ class OnnxTabularPredictor:
         return self._run_session(model_name, X_contig)
 
     def _run_session(self, name: str, X_contig: np.ndarray) -> np.ndarray:
-        session = self._sessions[name]
-        input_name = self._input_names[name]
+        with self._swap_lock:
+            session = self._sessions[name]
+            input_name = self._input_names[name]
         raw = session.run(None, {input_name: X_contig})[0]
         return np.asarray(raw, dtype=np.float32).reshape(-1)
 
