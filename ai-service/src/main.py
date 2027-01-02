@@ -50,6 +50,7 @@ from .vector_store import VectorStoreManager, get_vector_store
 from .routes.analytics import analytics_router, AnalyticsEngineManager
 from .routes.predictive import predictive_router, PredictiveEngineManager
 from .routes.inference import inference_router, InferenceEngineManager
+from .routes.drift import drift_router
 
 logger = logging.getLogger("gridguard.ai_service")
 
@@ -180,6 +181,10 @@ app.include_router(predictive_router, prefix="/api/v1")
 # Register low-latency ONNX Tabular ML inference router (Sprint 6)
 app.include_router(inference_router)
 app.include_router(inference_router, prefix="/api/v1")
+
+# Register Data & Concept Drift Monitoring router (Sprint 7)
+app.include_router(drift_router)
+app.include_router(drift_router, prefix="/api/v1")
 
 # Static file mount for extracted equipment diagrams and images
 os.makedirs(settings.IMAGES_DIR, exist_ok=True)

@@ -1,12 +1,14 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import {
   AlertTriangle,
   CheckCircle2,
   Clock,
   RefreshCw,
   ShieldAlert,
+  TrendingUp,
   Wrench,
 } from "lucide-react";
 import {
@@ -211,65 +213,93 @@ export function AlertsPanel({ userRole }: { userRole?: string | null }) {
               }}
             />
           ))}
-          {alerts.map((alt) => (
-            <div
-              key={alt.id}
-              className={`p-5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white ${
-                alt.acknowledged
-                  ? "border-[#DCE3EC] opacity-75"
-                  : alt.severity === "CRITICAL"
-                    ? "border-[#FCA5A5] bg-[#FEF2F2]/40"
-                    : "border-[#FCD34D] bg-[#FFFBEB]/40"
-              }`}
-            >
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                      alt.severity === "CRITICAL"
-                        ? "bg-[#FEE2E2] text-[#B91C1C]"
-                        : "bg-[#FEF3C7] text-[#B45309]"
-                    }`}
-                  >
-                    {alt.severity}
-                  </span>
-                  <span className="text-xs font-mono font-bold text-[#123D78]">
-                    {alt.asset_code}
-                  </span>
-                  <span className="text-xs font-bold text-[#14243A]">
-                    {alt.title}
-                  </span>
+          {alerts.map((alt) => {
+            const isDriftWarning =
+              alt.rule_code.startsWith("DATA_DRIFT_") ||
+              alt.rule_code === "CONCEPT_DRIFT";
+            return (
+              <div
+                key={alt.id}
+                className={`p-5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white ${
+                  alt.acknowledged
+                    ? "border-[#DCE3EC] opacity-75"
+                    : isDriftWarning
+                      ? "border-[#C4B5FD] bg-[#F5F3FF]/50"
+                      : alt.severity === "CRITICAL"
+                        ? "border-[#FCA5A5] bg-[#FEF2F2]/40"
+                        : "border-[#FCD34D] bg-[#FFFBEB]/40"
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                        isDriftWarning
+                          ? "bg-[#EDE9FE] text-[#6D28D9]"
+                          : alt.severity === "CRITICAL"
+                            ? "bg-[#FEE2E2] text-[#B91C1C]"
+                            : "bg-[#FEF3C7] text-[#B45309]"
+                      }`}
+                    >
+                      {isDriftWarning ? "DRIFT WARNING" : alt.severity}
+                    </span>
+                    <span className="text-xs font-mono font-bold text-[#123D78]">
+                      {alt.asset_code}
+                    </span>
+                    <span className="text-xs font-bold text-[#14243A]">
+                      {alt.title}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#526174]">{alt.message}</p>
+                  {isDriftWarning && (
+                    <p className="text-[11px] text-[#6D28D9] font-medium flex items-center gap-1">
+                      <TrendingUp className="w-3 h-3 shrink-0" />
+                      <span>
+                        Statistical data/model drift notice — indicates a telemetry distribution shift, not an immediate physical equipment fault.
+                      </span>
+                    </p>
+                  )}
                 </div>
-                <p className="text-xs text-[#526174]">{alt.message}</p>
-              </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <span className="text-[11px] font-mono text-[#526174] flex items-center gap-1">
-                  <Clock className="w-3.5 h-3.5" />
-                  {new Date(alt.triggered_at).toLocaleString()}
-                </span>
-                {!alt.acknowledged && canOperate && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => requestCreateWorkOrder(alt.asset_code)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#1769C2] text-white text-xs font-bold cursor-pointer"
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <span className="text-[11px] font-mono text-[#526174] flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5" />
+                    {new Date(alt.triggered_at).toLocaleString()}
+                  </span>
+                  {isDriftWarning && canOperate && (
+                    <Link
+                      href="/drift-monitoring"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#6D28D9] hover:bg-[#5B21B6] text-white text-xs font-bold"
                     >
-                      <Wrench className="w-3.5 h-3.5" />
-                      <span>Create WO</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleAck(alt.id)}
-                      className="px-3 py-1.5 rounded-xl border border-[#DCE3EC] bg-white hover:border-[#1769C2] text-xs font-bold text-[#14243A] cursor-pointer"
-                    >
-                      Acknowledge
-                    </button>
-                  </>
-                )}
+                      <TrendingUp className="w-3.5 h-3.5" />
+                      <span>Open Drift Dashboard</span>
+                    </Link>
+                  )}
+                  {!alt.acknowledged && canOperate && (
+                    <>
+                      {!isDriftWarning && (
+                        <button
+                          type="button"
+                          onClick={() => requestCreateWorkOrder(alt.asset_code)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#1769C2] text-white text-xs font-bold cursor-pointer"
+                        >
+                          <Wrench className="w-3.5 h-3.5" />
+                          <span>Create WO</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleAck(alt.id)}
+                        className="px-3 py-1.5 rounded-xl border border-[#DCE3EC] bg-white hover:border-[#1769C2] text-xs font-bold text-[#14243A] cursor-pointer"
+                      >
+                        Acknowledge
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

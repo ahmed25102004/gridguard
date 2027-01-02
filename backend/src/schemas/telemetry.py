@@ -24,6 +24,7 @@ class TelemetryReadingIn(BaseModel):
     asset_type: Optional[str] = Field(default=None, max_length=50)
     region: Optional[str] = Field(default=None, max_length=100)
     city: Optional[str] = Field(default=None, max_length=100)
+    weather_condition: Optional[str] = Field(default=None, max_length=30)
 
     voltage_rms: Optional[float] = Field(default=None, ge=0.0, le=1000000.0)
     current_a: Optional[float] = Field(default=None, ge=0.0, le=100000.0)
@@ -52,6 +53,7 @@ class TelemetryReadingIn(BaseModel):
             "asset_type": ("asset_type", "Asset_Type", "type"),
             "region": ("region", "Region"),
             "city": ("city", "City"),
+            "weather_condition": ("weather_condition", "Weather_Condition", "weather"),
             "voltage_rms": ("voltage_rms", "voltage", "voltage_v", "Voltage", "voltageRms"),
             "current_a": ("current_a", "current", "current_rms", "Current"),
             "power_w": ("power_w", "power", "active_power_w", "Power"),
@@ -101,6 +103,7 @@ class TelemetryReadingResponse(BaseModel):
     asset_type: Optional[str] = None
     region: Optional[str] = None
     city: Optional[str] = None
+    weather_condition: Optional[str] = None
     voltage_rms: Optional[float] = None
     current_a: Optional[float] = None
     power_w: Optional[float] = None

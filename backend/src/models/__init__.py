@@ -5,6 +5,7 @@ from .audit_log import AuditLog
 from .chat_session import ChatSession
 from .data_import import ImportBatch
 from .device_credential import DeviceCredential
+from .drift_run import DriftFeatureMetric, DriftRun
 from .location import Location
 from .media_attachment import MediaAttachment
 from .qa_log import QALog
@@ -43,6 +44,8 @@ __all__ = [
     "MediaAttachment",
     "ImportBatch",
     "DeviceCredential",
+    "DriftRun",
+    "DriftFeatureMetric",
     "ChatSession",
     "QALog",
     "TelemetryReading",
